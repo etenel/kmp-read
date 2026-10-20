@@ -2,24 +2,29 @@ package com.compose.read.data
 
 import com.compose.read.model.Book
 import com.compose.read.model.Chapter
+import kotlinx.coroutines.flow.Flow
 
 /**
- * 书籍数据源抽象。UI 层只依赖该接口，便于后续替换为网络 + 数据库实现。
+ * 书籍数据源抽象。UI 层只依赖该接口。
+ * 基于协程与 Flow，便于接入网络 + 数据库的真实实现。
  */
 interface BookRepository {
 
-    /** 返回书架上的所有书籍。 */
-    fun getBooks(): List<Book>
+    /** 观察书架上的书籍，数据库变化时自动发出新列表。 */
+    fun observeBooks(): Flow<List<Book>>
 
-    /** 根据 id 查找书籍，不存在返回 null。 */
-    fun getBook(bookId: String): Book?
+    /** 同步获取当前书架上的书籍（来自本地缓存）。 */
+    suspend fun getBooks(): List<Book>
 
     /** 返回指定书籍的全部章节，按 index 升序。 */
-    fun getChapters(bookId: String): List<Chapter>
+    suspend fun getChapters(bookId: String): List<Chapter>
 
     /** 返回指定章节，不存在返回 null。 */
-    fun getChapter(chapterId: String): Chapter?
+    suspend fun getChapter(chapterId: String): Chapter?
 
-    /** 记录阅读进度并返回最新的 [Book]。 */
-    fun saveReadingProgress(bookId: String, chapterId: String): Book?
+    /** 从远端刷新数据并写入本地缓存。 */
+    suspend fun refresh()
+
+    /** 记录阅读进度。 */
+    suspend fun saveReadingProgress(bookId: String, chapterId: String)
 }

@@ -21,10 +21,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.compose.read.data.BookRepository
 import com.compose.read.model.Book
-import com.compose.read.ui.ReaderUiState
 import com.compose.read.ui.ReaderViewModel
 
 /**
@@ -47,17 +46,16 @@ fun ReaderScreen(
     book: Book,
     onBack: () -> Unit,
 ) {
-    var state by remember { mutableStateOf<ReaderUiState?>(null) }
+    val scope = rememberCoroutineScope()
     val viewModel = remember(book.id) {
-        ReaderViewModel(repository, book.id) { state = it }
+        ReaderViewModel(repository, book, scope)
     }
-
-    val current = state ?: viewModel.currentState()
+    val state by viewModel.uiState.collectAsState()
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(current.book?.title ?: "") },
+                title = { Text(state.book?.title ?: "") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Text("‹", fontSize = 32.sp)
@@ -69,11 +67,11 @@ fun ReaderScreen(
             )
         },
         bottomBar = {
-            if (!current.isLoading) {
+            if (!state.isLoading) {
                 ReaderControls(
-                    hasPrevious = current.hasPrevious,
-                    hasNext = current.hasNext,
-                    chapterLabel = "${current.chapterIndex + 1}/${current.chapterCount}",
+                    hasPrevious = state.hasPrevious,
+                    hasNext = state.hasNext,
+                    chapterLabel = "${state.chapterIndex + 1}/${state.chapterCount}",
                     onPrevious = { viewModel.previous() },
                     onNext = { viewModel.next() },
                 )
@@ -86,10 +84,10 @@ fun ReaderScreen(
                 .padding(innerPadding),
         ) {
             when {
-                current.isLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                state.isLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 else -> ReaderContent(
-                    title = current.chapter!!.title,
-                    content = current.chapter!!.content,
+                    title = state.chapter!!.title,
+                    content = state.chapter!!.content,
                 )
             }
         }

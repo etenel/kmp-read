@@ -10,11 +10,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
-import com.compose.read.data.InMemoryBookRepository
+import com.compose.read.data.BookRepository
+import com.compose.read.data.OfflineFirstBookRepository
+import com.compose.read.db.createDatabaseDriver
+import com.compose.read.db.initDatabase
 import com.compose.read.model.Book
+import com.compose.read.network.BookApi
 import com.compose.read.android.ui.BookshelfScreen
 import com.compose.read.android.ui.ReaderScreen
 import com.compose.read.ui.BookshelfViewModel
@@ -22,6 +26,8 @@ import com.compose.read.ui.BookshelfViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 初始化数据库驱动所需的应用上下文。
+        initDatabase(applicationContext)
         setContent {
             MyApplicationTheme {
                 Surface(
@@ -40,13 +46,16 @@ class MainActivity : ComponentActivity() {
  */
 @Composable
 fun ReadApp() {
-    val repository = remember { InMemoryBookRepository() }
+    val scope = rememberCoroutineScope()
+    val repository: BookRepository = remember {
+        OfflineFirstBookRepository(api = BookApi(), driver = createDatabaseDriver())
+    }
     var selectedBook by remember { mutableStateOf<Book?>(null) }
 
     val currentBook = selectedBook
     if (currentBook == null) {
         BookshelfScreen(
-            viewModel = remember { BookshelfViewModel(repository) },
+            viewModel = remember { BookshelfViewModel(repository, scope) },
             onBookClick = { selectedBook = it },
         )
     } else {
@@ -54,17 +63,6 @@ fun ReadApp() {
             repository = repository,
             book = currentBook,
             onBack = { selectedBook = null },
-        )
-    }
-}
-
-@Preview
-@Composable
-fun DefaultPreview() {
-    MyApplicationTheme {
-        BookshelfScreen(
-            viewModel = BookshelfViewModel(InMemoryBookRepository()),
-            onBookClick = {},
         )
     }
 }

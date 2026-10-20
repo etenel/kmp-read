@@ -1,0 +1,39 @@
+CREATE TABLE book (
+    id TEXT NOT NULL PRIMARY KEY,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL,
+    cover_url TEXT,
+    description TEXT NOT NULL DEFAULT '',
+    last_read_chapter_id TEXT
+);
+
+CREATE TABLE chapter (
+    id TEXT NOT NULL PRIMARY KEY,
+    book_id TEXT NOT NULL,
+    `index` INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL
+);
+
+selectAllBooks:
+SELECT * FROM book ORDER BY title;
+
+selectBookById:
+SELECT * FROM book WHERE id = ?;
+
+selectAllChaptersByBook:
+SELECT * FROM chapter WHERE book_id = ? ORDER BY `index`;
+
+selectChapterById:
+SELECT * FROM chapter WHERE id = ?;
+
+insertBook:
+INSERT OR REPLACE INTO book(id, title, author, cover_url, description, last_read_chapter_id)
+VALUES (?, ?, ?, ?, ?, ?);
+
+insertChapter:
+INSERT OR REPLACE INTO chapter(id, book_id, `index`, title, content)
+VALUES (?, ?, ?, ?, ?);
+
+updateLastReadChapter:
+UPDATE book SET last_read_chapter_id = ? WHERE id = ?;

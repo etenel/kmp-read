@@ -3,6 +3,11 @@ package com.compose.read.ui
 import com.compose.read.data.BookRepository
 import com.compose.read.model.Book
 import com.compose.read.model.Chapter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /** 阅读页面的 UI 状态。 */
 data class ReaderUiState(
@@ -12,66 +17,61 @@ data class ReaderUiState(
     val chapterCount: Int = 0,
     val hasPrevious: Boolean = false,
     val hasNext: Boolean = false,
-) {
-    val isLoading: Boolean get() = book == null || chapter == null
-}
+    val isLoading: Boolean = true,
+)
 
 /**
  * 阅读页面状态持有者，负责加载章节与切换上/下一章。
  */
 class ReaderViewModel(
     private val repository: BookRepository,
-    bookId: String,
-    private val onState: (ReaderUiState) -> Unit = {},
+    private val book: Book,
+    private val scope: CoroutineScope,
 ) {
-    private val chapters = repository.getChapters(bookId)
+    private val _uiState = MutableStateFlow(ReaderUiState(book = book, isLoading = true))
+    val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
 
-    private var state: ReaderUiState = ReaderUiState(
-        book = repository.getBook(bookId),
-        chapterCount = chapters.size,
-    )
-        set(value) {
-            field = value
-            onState(value)
-        }
+    private val chapters = mutableListOf<Chapter>()
+    private var currentIndex = 0
 
     init {
-        val startIndex = resolveStartIndex()
-        state = buildState(startIndex)
-    }
-
-    /** 优先从上次阅读进度恢复章节，否则回到第一章。 */
-    private fun resolveStartIndex(): Int {
-        val lastId = state.book?.lastReadChapterId ?: return 0
-        return chapters.indexOfFirst { it.id == lastId }.coerceAtLeast(0)
+        scope.launch {
+            val loaded = repository.getChapters(book.id)
+            chapters.addAll(loaded)
+            // 优先从上次阅读进度恢复章节，否则回到第一章。
+            val startIndex = chapters.indexOfFirst { it.id == book.lastReadChapterId }
+                .let { if (it < 0) 0 else it }
+            _uiState.value = buildState(startIndex)
+        }
     }
 
     private fun buildState(index: Int): ReaderUiState {
         val safeIndex = index.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+        currentIndex = safeIndex
         return ReaderUiState(
-            book = state.book,
+            book = book,
             chapter = chapters.getOrNull(safeIndex),
             chapterIndex = safeIndex,
             chapterCount = chapters.size,
             hasPrevious = safeIndex > 0,
             hasNext = safeIndex < chapters.size - 1,
+            isLoading = false,
         )
     }
 
-    fun currentState(): ReaderUiState = state
+    fun currentState(): ReaderUiState = _uiState.value
 
     fun previous() {
-        if (state.hasPrevious) state = buildState(state.chapterIndex - 1)
+        if (currentState().hasPrevious) _uiState.value = buildState(currentIndex - 1)
     }
 
     fun next() {
-        if (state.hasNext) state = buildState(state.chapterIndex + 1)
+        if (currentState().hasNext) _uiState.value = buildState(currentIndex + 1)
     }
 
     /** 记录阅读进度到仓库。 */
     fun saveProgress() {
-        val bookId = state.book?.id ?: return
-        val chapterId = state.chapter?.id ?: return
-        state = state.copy(book = repository.saveReadingProgress(bookId, chapterId))
+        val chapterId = currentState().chapter?.id ?: return
+        scope.launch { repository.saveReadingProgress(book.id, chapterId) }
     }
 }
