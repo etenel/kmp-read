@@ -37,8 +37,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -97,8 +99,11 @@ fun BookshelfScreen(
                     onBookClick = onBookClick,
                     onRefresh = { viewModel.refresh() },
                     // 列表末项避开导航栏，滚动能贴到屏幕底缘。
-                    contentPadding = PaddingValues(16.dp) +
+                    // 当前 foundation 版本没有 PaddingValues 相加的运算符，手动合并。
+                    contentPadding = mergedContentPadding(
+                        16.dp,
                         WindowInsets.navigationBars.asPaddingValues(),
+                    ),
                 )
             }
             // 已有内容时，刷新失败以轻量提示展示在底部。
@@ -113,6 +118,20 @@ fun BookshelfScreen(
             }
         }
     }
+}
+
+/**
+ * 合并固定内边距与窗口 insets 内边距：当前 foundation 版本没有 PaddingValues 的 `+` 运算符。
+ * 左右两侧内边距对称，无需按布局方向区分。
+ */
+@Composable
+private fun mergedContentPadding(all: Dp, insets: PaddingValues): PaddingValues {
+    return PaddingValues(
+        start = all + insets.calculateLeftPadding(LocalLayoutDirection.current),
+        top = all + insets.calculateTopPadding(),
+        end = all + insets.calculateRightPadding(LocalLayoutDirection.current),
+        bottom = all + insets.calculateBottomPadding(),
+    )
 }
 
 @Composable
