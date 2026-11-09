@@ -5,10 +5,14 @@ import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.db.SqlDriver
 import com.compose.read.db.ReaderDatabase
 import com.compose.read.model.Book
+import com.compose.read.model.BookSource
 import com.compose.read.model.Chapter
 import com.compose.read.network.BookApi
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -41,26 +45,67 @@ class OfflineFirstBookRepository(
     override suspend fun getChapter(chapterId: String): Chapter? =
         queries.selectChapterById(chapterId).executeAsOneOrNull()?.toModel()
 
-    override suspend fun refresh() {
-        // 先刷新书籍列表，失败时保留本地缓存。
-        runCatching { api.fetchBooks() }
+    override suspend fun refresh(): Boolean {
+        // 先刷新书籍列表，失败时保留本地缓存并上报失败。
+        val booksFetched = runCatching { api.fetchBooks() }
             .onSuccess { books -> upsertBooks(books) }
+            .isSuccess
 
-        // 依次刷新每本书的章节。
-        val books = getBooks()
-        books.forEach { book ->
-            runCatching { api.fetchChapters(book.id) }
-                .onSuccess { chapters -> upsertChapters(chapters) }
+        // 只对远端书拉取章节，本地书没有远端章节接口。
+        // 并发拉取每本书的章节，缩短整体等待时间；任一本失败不影响其余。
+        // 全部拉取完成后再统一写入，避免并发写库造成锁竞争。
+        val onlineBookIds = getBooks()
+            .filter { it.source == BookSource.ONLINE }
+            .map { it.id }
+        val chapterBatches = coroutineScope {
+            onlineBookIds.map { bookId ->
+                async {
+                    runCatching { api.fetchChapters(bookId) }
+                        .getOrNull()
+                }
+            }.awaitAll()
         }
+        upsertChapters(chapterBatches.filterNotNull().flatten())
+        return booksFetched
     }
 
     override suspend fun saveReadingProgress(bookId: String, chapterId: String) {
         queries.updateLastReadChapter(chapterId, bookId)
     }
 
+    override suspend fun addLocalBook(book: Book, chapters: List<Chapter>) {
+        queries.transaction {
+            queries.insertLocalBook(
+                id = book.id,
+                title = book.title,
+                author = book.author,
+                cover_url = book.coverUrl,
+                description = book.description,
+                last_read_chapter_id = book.lastReadChapterId,
+            )
+            chapters.forEach { chapter ->
+                queries.insertChapter(
+                    id = chapter.id,
+                    book_id = chapter.bookId,
+                    index = chapter.index.toLong(),
+                    title = chapter.title,
+                    content = chapter.content,
+                )
+            }
+        }
+    }
+
+    override suspend fun deleteBook(bookId: String) {
+        queries.transaction {
+            queries.deleteChaptersByBook(bookId)
+            queries.deleteBookById(bookId)
+        }
+    }
+
     private fun upsertBooks(dtos: List<com.compose.read.network.BookDto>) {
         queries.transaction {
             dtos.forEach { dto ->
+                // INSERT OR REPLACE 会重置 last_read_chapter_id，需先读取原值以保留阅读进度。
                 val existing = queries.selectBookById(dto.id).executeAsOneOrNull()
                 queries.insertBook(
                     id = dto.id,
@@ -69,6 +114,7 @@ class OfflineFirstBookRepository(
                     cover_url = dto.coverUrl,
                     description = dto.description,
                     last_read_chapter_id = existing?.last_read_chapter_id,
+                    source = "ONLINE",
                 )
             }
         }

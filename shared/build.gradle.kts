@@ -38,7 +38,8 @@ kotlin {
         commonMain.dependencies {
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
-            implementation(libs.ktor.client.core)
+            // HttpClient 出现在 BookApi 的公开构造签名中，须用 api 暴露给下游（androidApp / iOS）。
+            api(libs.ktor.client.core)
             implementation(libs.ktor.client.content.negotiation)
             implementation(libs.ktor.serialization.kotlinx.json)
             implementation(libs.sqldelight.runtime)
@@ -55,10 +56,6 @@ kotlin {
         iosMain.dependencies {
             implementation(libs.ktor.client.darwin)
             implementation(libs.sqldelight.native.driver)
-        }
-        androidUnitTest.dependencies {
-            implementation(libs.sqldelight.sqlite.driver)
-            implementation(libs.kotlinx.coroutines.test)
         }
     }
 }

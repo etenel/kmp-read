@@ -4,7 +4,8 @@ CREATE TABLE book (
     author TEXT NOT NULL,
     cover_url TEXT,
     description TEXT NOT NULL DEFAULT '',
-    last_read_chapter_id TEXT
+    last_read_chapter_id TEXT,
+    source TEXT NOT NULL DEFAULT 'ONLINE'
 );
 
 CREATE TABLE chapter (
@@ -28,8 +29,18 @@ selectChapterById:
 SELECT * FROM chapter WHERE id = ?;
 
 insertBook:
-INSERT OR REPLACE INTO book(id, title, author, cover_url, description, last_read_chapter_id)
-VALUES (?, ?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO book(id, title, author, cover_url, description, last_read_chapter_id, source)
+VALUES (?, ?, ?, ?, ?, ?, ?);
+
+insertLocalBook:
+INSERT OR REPLACE INTO book(id, title, author, cover_url, description, last_read_chapter_id, source)
+VALUES (?, ?, ?, ?, ?, ?, 'LOCAL');
+
+deleteBookById:
+DELETE FROM book WHERE id = ?;
+
+deleteChaptersByBook:
+DELETE FROM chapter WHERE book_id = ?;
 
 insertChapter:
 INSERT OR REPLACE INTO chapter(id, book_id, `index`, title, content)

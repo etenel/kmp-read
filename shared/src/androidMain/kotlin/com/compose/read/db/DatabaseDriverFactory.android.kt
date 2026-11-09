@@ -7,7 +7,7 @@ import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 actual fun createDatabaseDriver(): SqlDriver =
     AndroidSqliteDriver(
         schema = ReaderDatabase.Schema,
-        context = appContext(),
+        context = requireNotNull(appContext) { "initDatabase 尚未调用，请先在 Application.onCreate 中初始化" },
         name = "reader.db",
     )
 

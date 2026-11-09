@@ -36,8 +36,9 @@ class FakeBookRepository(
     override suspend fun getChapter(chapterId: String): Chapter? =
         chapters.values.flatten().firstOrNull { it.id == chapterId }
 
-    override suspend fun refresh() {
+    override suspend fun refresh(): Boolean {
         // 测试仓库无远端操作，直接复用现有数据。
+        return true
     }
 
     override suspend fun saveReadingProgress(bookId: String, chapterId: String) {
@@ -45,6 +46,14 @@ class FakeBookRepository(
             if (book.id == bookId) book.copy(lastReadChapterId = chapterId) else book
         }
         books.value = updated
+    }
+
+    override suspend fun addLocalBook(book: Book, chapters: List<Chapter>) {
+        books.value = books.value + book
+    }
+
+    override suspend fun deleteBook(bookId: String) {
+        books.value = books.value.filterNot { it.id == bookId }
     }
 
     companion object {

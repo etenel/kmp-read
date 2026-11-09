@@ -81,4 +81,19 @@ class ViewModelTest {
         assertEquals(lastChapterId, viewModel.currentState().chapter?.id)
         assertFalse(viewModel.currentState().hasNext)
     }
+
+    @Test
+    fun givenReader_whenNavigateNext_thenProgressIsSaved() = runTest {
+        val repo = repository()
+        val book = FakeBookRepository.sampleBooks()[1] // 无初始进度
+        val viewModel = ReaderViewModel(repo, book, this)
+        advanceUntilIdle()
+
+        viewModel.next()
+        advanceUntilIdle() // 让异步的进度保存协程执行完毕
+
+        // 切到第二章后，仓库应已把进度写入该书。
+        val updated = repo.getBooks().first { it.id == book.id }
+        assertEquals("book-2:1", updated.lastReadChapterId)
+    }
 }

@@ -15,6 +15,7 @@ data class ReaderUiState(
     val chapter: Chapter? = null,
     val chapterIndex: Int = 0,
     val chapterCount: Int = 0,
+    val chapters: List<Chapter> = emptyList(),
     val hasPrevious: Boolean = false,
     val hasNext: Boolean = false,
     val isLoading: Boolean = true,
@@ -53,6 +54,7 @@ class ReaderViewModel(
             chapter = chapters.getOrNull(safeIndex),
             chapterIndex = safeIndex,
             chapterCount = chapters.size,
+            chapters = chapters,
             hasPrevious = safeIndex > 0,
             hasNext = safeIndex < chapters.size - 1,
             isLoading = false,
@@ -62,11 +64,19 @@ class ReaderViewModel(
     fun currentState(): ReaderUiState = _uiState.value
 
     fun previous() {
-        if (currentState().hasPrevious) _uiState.value = buildState(currentIndex - 1)
+        if (currentState().hasPrevious) jumpToChapter(currentIndex - 1)
     }
 
     fun next() {
-        if (currentState().hasNext) _uiState.value = buildState(currentIndex + 1)
+        if (currentState().hasNext) jumpToChapter(currentIndex + 1)
+    }
+
+    /** 跳转到指定章节（供目录/上下章使用）并持久化阅读进度。 */
+    fun jumpToChapter(index: Int) {
+        if (index == currentIndex) return
+        val newState = buildState(index)
+        _uiState.value = newState
+        saveProgress()
     }
 
     /** 记录阅读进度到仓库。 */
