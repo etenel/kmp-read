@@ -59,6 +59,11 @@ class TxtBookParserTest {
         assertTrue(parser.isChapterTitle("第 12 章"))
         assertTrue(parser.isChapterTitle("楔子"))
         assertTrue(parser.isChapterTitle("Chapter 5"))
+        assertTrue(parser.isChapterTitle("第十二章风起"))
+        assertTrue(parser.isChapterTitle("Chapter IV: Into the woods"))
         assertFalse(parser.isChapterTitle("这是正文内容，提到第一章的说法"))
+        assertFalse(parser.isChapterTitle("第一章的说法"))
+        assertFalse(parser.isChapterTitle("第一章 的说法"))
+        assertFalse(parser.isChapterTitle("Chapter lives long"))
     }
 }

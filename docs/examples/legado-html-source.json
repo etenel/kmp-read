@@ -1,0 +1,42 @@
+{
+  "bookSourceUrl": "https://example.org",
+  "bookSourceName": "静态网页规则示例（需替换网址和标签）",
+  "bookSourceType": 0,
+  "enabled": true,
+  "enabledExplore": true,
+  "header": "{\"User-Agent\":\"Mozilla/5.0\"}",
+  "searchUrl": "/search?q={{key}}&page={{page}}",
+  "exploreUrl": "全部::/books?page={{page}}\n历史::/category/history?page={{page}}",
+  "ruleSearch": {
+    "bookList": "@css:.book-list .book",
+    "name": "a.title@text",
+    "author": ".author@text##^作者：##",
+    "bookUrl": "a.title@href",
+    "coverUrl": "img@src",
+    "intro": ".intro@text"
+  },
+  "ruleExplore": {
+    "bookList": "class.book-list@class.book",
+    "name": "a.title@text",
+    "author": ".author@text",
+    "bookUrl": "a.title@href",
+    "coverUrl": "img@src",
+    "intro": ".intro@text"
+  },
+  "ruleBookInfo": {
+    "name": "h1@text",
+    "author": ".author@text",
+    "intro": ".intro@text",
+    "tocUrl": "a.toc@href"
+  },
+  "ruleToc": {
+    "chapterList": "id.chapters@tag.a",
+    "chapterName": "text",
+    "chapterUrl": "href",
+    "nextTocUrl": "a.next-toc@href"
+  },
+  "ruleContent": {
+    "content": "id.content@html",
+    "nextContentUrl": "a.next-page@href"
+  }
+}

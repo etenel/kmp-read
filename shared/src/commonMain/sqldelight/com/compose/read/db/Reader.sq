@@ -5,7 +5,13 @@ CREATE TABLE book (
     cover_url TEXT,
     description TEXT NOT NULL DEFAULT '',
     last_read_chapter_id TEXT,
-    source TEXT NOT NULL DEFAULT 'ONLINE'
+    source TEXT NOT NULL DEFAULT 'ONLINE',
+    source_url TEXT,
+    book_url TEXT,
+    toc_url TEXT,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    latest_chapter_title TEXT,
+    is_on_shelf INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE chapter (
@@ -13,17 +19,44 @@ CREATE TABLE chapter (
     book_id TEXT NOT NULL,
     `index` INTEGER NOT NULL,
     title TEXT NOT NULL,
-    content TEXT NOT NULL
+    content TEXT NOT NULL,
+    url TEXT
+);
+
+CREATE TABLE book_source (
+    source_url TEXT NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    definition TEXT NOT NULL
 );
 
 selectAllBooks:
-SELECT * FROM book ORDER BY title;
+SELECT * FROM book WHERE is_on_shelf = 1 ORDER BY title;
+
+CREATE INDEX chapter_book_order ON chapter(book_id, `index`);
+
+selectShelfBooks:
+SELECT book.*,
+    reading.`index` AS reading_index,
+    reading.title AS reading_title,
+    (SELECT count(*) FROM chapter WHERE book_id = book.id) AS chapter_count,
+    coalesce(book.latest_chapter_title,
+        (SELECT title FROM chapter WHERE book_id = book.id ORDER BY `index` DESC LIMIT 1)) AS shelf_latest_title
+FROM book
+LEFT JOIN chapter AS reading ON reading.id = book.last_read_chapter_id AND reading.book_id = book.id
+WHERE book.is_on_shelf = 1
+ORDER BY book.title;
 
 selectBookById:
 SELECT * FROM book WHERE id = ?;
 
 selectAllChaptersByBook:
 SELECT * FROM chapter WHERE book_id = ? ORDER BY `index`;
+
+selectChapterDirectory:
+SELECT id, book_id, `index`, title, url FROM chapter WHERE book_id = ? ORDER BY `index`;
+
+selectNextChapterUrl:
+SELECT url FROM chapter WHERE book_id = ? AND `index` > ? ORDER BY `index` LIMIT 1;
 
 selectChapterById:
 SELECT * FROM chapter WHERE id = ?;
@@ -48,3 +81,32 @@ VALUES (?, ?, ?, ?, ?);
 
 updateLastReadChapter:
 UPDATE book SET last_read_chapter_id = ? WHERE id = ?;
+
+updateLatestChapter:
+UPDATE book SET latest_chapter_title = ? WHERE id = ?;
+
+hideShelfEdition:
+UPDATE book SET is_on_shelf = 0 WHERE id = ?;
+
+insertOnlineBook:
+INSERT OR REPLACE INTO book(id, title, author, cover_url, description, last_read_chapter_id, source, source_url, book_url, toc_url, tags_json)
+VALUES (?, ?, ?, ?, ?, ?, 'ONLINE', ?, ?, ?, ?);
+
+insertOnlineChapter:
+INSERT OR REPLACE INTO chapter(id, book_id, `index`, title, content, url)
+VALUES (?, ?, ?, ?, ?, ?);
+
+updateChapterContent:
+UPDATE chapter SET content = ? WHERE id = ?;
+
+selectBookSources:
+SELECT * FROM book_source ORDER BY name;
+
+selectBookSource:
+SELECT * FROM book_source WHERE source_url = ?;
+
+insertBookSource:
+INSERT OR REPLACE INTO book_source(source_url, name, definition) VALUES (?, ?, ?);
+
+deleteBookSource:
+DELETE FROM book_source WHERE source_url = ?;

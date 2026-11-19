@@ -12,6 +12,9 @@
 		2152FB042600AC8F00CF470E /* iOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2152FB032600AC8F00CF470E /* iOSApp.swift */; };
 		371A19F90EC4F03CD49A9A65 /* Pods_iosApp.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5EC30B96A4B03BF40A8A273C /* Pods_iosApp.framework */; };
 		7555FF83242A565900829871 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7555FF82242A565900829871 /* ContentView.swift */; };
+		C191FE7E077D482480ACED03 /* ReaderPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = C191FE7E077D482480ACED04 /* ReaderPage.swift */; };
+		A43AB025F123452C23001001 /* TxtScanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A43AB025F123452C23001002 /* TxtScanView.swift */; };
+		C191FE7E077D482480ACED01 /* reader in Resources */ = {isa = PBXBuildFile; fileRef = C191FE7E077D482480ACED02 /* reader */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -21,9 +24,12 @@
 		5EC30B96A4B03BF40A8A273C /* Pods_iosApp.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_iosApp.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		7555FF7B242A565900829871 /* iosApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iosApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		7555FF82242A565900829871 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		C191FE7E077D482480ACED04 /* ReaderPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderPage.swift; sourceTree = "<group>"; };
+		A43AB025F123452C23001002 /* TxtScanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TxtScanView.swift; sourceTree = "<group>"; };
 		7555FF8C242A565B00829871 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		CE19F99E3027A8D9ABBB915D /* Pods-iosApp.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-iosApp.debug.xcconfig"; path = "Target Support Files/Pods-iosApp/Pods-iosApp.debug.xcconfig"; sourceTree = "<group>"; };
 		FC38711DD301A61EF1C684B1 /* Pods-iosApp.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-iosApp.release.xcconfig"; path = "Target Support Files/Pods-iosApp/Pods-iosApp.release.xcconfig"; sourceTree = "<group>"; };
+		C191FE7E077D482480ACED02 /* reader */ = {isa = PBXFileReference; lastKnownFileType = folder; name = reader; path = ../shared/reader; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -49,6 +55,7 @@
 		7555FF72242A565900829871 = {
 			isa = PBXGroup;
 			children = (
+				C191FE7E077D482480ACED02 /* reader */,
 				7555FF7D242A565900829871 /* iosApp */,
 				7555FF7C242A565900829871 /* Products */,
 				CC55F9EE54D186C99415536C /* Pods */,
@@ -69,6 +76,8 @@
 			children = (
 				058557BA273AAA24004C7B11 /* Assets.xcassets */,
 				7555FF82242A565900829871 /* ContentView.swift */,
+				C191FE7E077D482480ACED04 /* ReaderPage.swift */,
+				A43AB025F123452C23001002 /* TxtScanView.swift */,
 				7555FF8C242A565B00829871 /* Info.plist */,
 				2152FB032600AC8F00CF470E /* iOSApp.swift */,
 				058557D7273AAEEB004C7B11 /* Preview Content */,
@@ -154,6 +163,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				058557D9273AAEEB004C7B11 /* Preview Assets.xcassets in Resources */,
+				C191FE7E077D482480ACED01 /* reader in Resources */,
 				058557BB273AAA24004C7B11 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -192,6 +202,8 @@
 			files = (
 				2152FB042600AC8F00CF470E /* iOSApp.swift in Sources */,
 				7555FF83242A565900829871 /* ContentView.swift in Sources */,
+				C191FE7E077D482480ACED03 /* ReaderPage.swift in Sources */,
+				A43AB025F123452C23001001 /* TxtScanView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

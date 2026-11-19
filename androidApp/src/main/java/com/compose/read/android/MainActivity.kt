@@ -1,11 +1,9 @@
 package com.compose.read.android
 
 import android.app.Activity
-import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -15,12 +13,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.graphics.luminance
+import com.compose.read.android.ui.FoldAwareFrame
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -30,9 +33,13 @@ import com.compose.read.data.BookRepository
 import com.compose.read.data.OfflineFirstBookRepository
 import com.compose.read.db.createDatabaseDriver
 import com.compose.read.db.initDatabase
-import com.compose.read.imports.TxtBookParser
 import com.compose.read.model.Book
-import com.compose.read.network.BookApi
+import android.widget.Toast
+import kotlinx.coroutines.CancellationException
+import com.compose.read.android.ui.TxtScanScreen
+import com.compose.read.android.ui.DiscoveryScreen
+import com.compose.read.ui.SourceBrowserViewModel
+import androidx.activity.compose.BackHandler
 import com.compose.read.android.ui.BookshelfScreen
 import com.compose.read.android.ui.ReaderScreen
 import com.compose.read.ui.BookshelfViewModel
@@ -71,16 +78,20 @@ fun ReadApp() {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val repository: BookRepository = remember {
-        OfflineFirstBookRepository(api = BookApi(), driver = createDatabaseDriver())
+        OfflineFirstBookRepository(driver = createDatabaseDriver())
     }
-    var selectedBook by remember { mutableStateOf<Book?>(null) }
-    // 阅读页夜间模式状态提升至此，与系统栏图标颜色联动。
-    var readerDarkMode by rememberSaveable { mutableStateOf(false) }
-
-    // 阅读页开启夜间模式时，状态栏/导航栏图标切换为浅色，保证在深色背景上可读；
-    // ReadApp 是 MyApplicationTheme 的子组合，本 SideEffect 晚于主题中的基础设置执行。
-    val inReader = selectedBook != null
-    val lightSystemBars = !inReader || !readerDarkMode
+    var showDiscovery by rememberSaveable { mutableStateOf(false) }
+    val discoveryState = rememberSaveableStateHolder()
+    val bookshelfViewModel = remember(repository, scope) { BookshelfViewModel(repository, scope) }
+    val sourceViewModel = remember { SourceBrowserViewModel(repository, scope) }
+    val shelf by bookshelfViewModel.uiState.collectAsState()
+    var openId by rememberSaveable { mutableStateOf<String?>(null) }
+    var justOpened by remember { mutableStateOf<Book?>(null) }
+    fun open(book: Book) { justOpened = book; openId = book.id }
+    val currentBook = justOpened?.takeIf { it.id == openId } ?: shelf.books.firstOrNull { it.id == openId }
+    val appDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    var readerDark by remember(openId, appDark) { mutableStateOf(appDark) }
+    val lightSystemBars = if (currentBook == null) !appDark else !readerDark
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -93,56 +104,56 @@ fun ReadApp() {
     }
 
     // 通过系统文件选择器挑选本地 txt 书籍并导入。
+    var showTxtScan by rememberSaveable { mutableStateOf(false) }
     val addLocalBookLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                importLocalBook(context, repository, uri)
+                val message = try {
+                    if (importTxtDocument(context.contentResolver, repository, uri)) "已导入书架" else "书架中已有此文件"
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { e.message ?: "无法导入文件" }
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
             }
         }
     }
 
-    val currentBook = selectedBook
-    if (currentBook == null) {
-        BookshelfScreen(
-            viewModel = remember { BookshelfViewModel(repository, scope) },
-            onBookClick = { selectedBook = it },
-            onAddLocalBook = { addLocalBookLauncher.launch(arrayOf("text/plain")) },
-        )
-    } else {
-        ReaderScreen(
-            repository = repository,
-            book = currentBook,
-            darkMode = readerDarkMode,
-            onDarkModeChange = { readerDarkMode = it },
-            onBack = { selectedBook = null },
-        )
+    BackHandler(enabled = currentBook != null || showDiscovery) {
+        if (currentBook != null) openId = null else showDiscovery = false
     }
-}
-
-/**
- * 读取 [uri] 对应的 txt 文件，解析并写入本地书籍。
- */
-private suspend fun importLocalBook(context: Context, repository: BookRepository, uri: Uri) {
-    val content = context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
-        ?: return
-    val fileName = queryDisplayName(context, uri)
-    val parsed = TxtBookParser().parse(content, fileName)
-    repository.addLocalBook(parsed.book, parsed.chapters)
-}
-
-/**
- * 从 [uri] 解析显示文件名；失败时回退到路径最后一段。
- */
-private fun queryDisplayName(context: Context, uri: Uri): String {
-    var name = uri.lastPathSegment?.substringAfterLast('/') ?: "本地书籍"
-    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-        if (cursor.moveToFirst()) {
-            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (index >= 0) name = cursor.getString(index)
+    FoldAwareFrame(
+        onShelf = { openId = null; showTxtScan = false; showDiscovery = false },
+        onDiscovery = { openId = null; showTxtScan = false; showDiscovery = true },
+    ) {
+        if (showTxtScan) {
+            TxtScanScreen(repository = repository, onBack = { showTxtScan = false })
+        } else if (currentBook == null && showDiscovery) {
+            discoveryState.SaveableStateProvider("discovery") {
+                DiscoveryScreen(
+                    viewModel = sourceViewModel,
+                    onBack = { showDiscovery = false },
+                    onOpenBook = { if (showDiscovery) open(it) },
+                )
+            }
+        } else if (currentBook == null) {
+            BookshelfScreen(
+                viewModel = bookshelfViewModel,
+                onBookClick = ::open,
+                onDiscovery = { showDiscovery = true },
+                onAddLocalBook = { addLocalBookLauncher.launch(arrayOf("text/plain", "application/octet-stream")) },
+                onScanLocalBooks = { showTxtScan = true },
+            )
+        } else key(currentBook.id) {
+            ReaderScreen(
+                repository = repository,
+                book = currentBook,
+                progressScope = scope,
+                darkMode = appDark,
+                onDarkModeChange = { readerDark = it },
+                onBack = { openId = null },
+                onSourceSwitched = ::open,
+            )
         }
     }
-    // 去掉扩展名，作为书名与本地书 id。
-    return name.substringBeforeLast('.').ifBlank { name }
 }

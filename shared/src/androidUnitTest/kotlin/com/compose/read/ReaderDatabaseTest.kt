@@ -32,6 +32,7 @@ class ReaderDatabaseTest {
             cover_url = null,
             description = "简介",
             last_read_chapter_id = null,
+            source = "ONLINE",
         )
 
         val book = database.readerQueries.selectBookById("book-1").executeAsOneOrNull()
@@ -45,7 +46,7 @@ class ReaderDatabaseTest {
         val database = createDatabase()
         val queries = database.readerQueries
 
-        queries.insertBook("book-1", "Kotlin 实战", "JetBrains", null, "", null)
+        queries.insertBook("book-1", "Kotlin 实战", "JetBrains", null, "", null, "ONLINE")
         queries.insertChapter("book-1:0", "book-1", 0L, "第 1 章", "开头")
         queries.insertChapter("book-1:1", "book-1", 1L, "第 2 章", "后续")
 
@@ -70,10 +71,46 @@ class ReaderDatabaseTest {
         val database = createDatabase()
         val queries = database.readerQueries
 
-        queries.insertBook("book-1", "Kotlin 实战", "JetBrains", null, "", null)
+        queries.insertBook("book-1", "Kotlin 实战", "JetBrains", null, "", null, "ONLINE")
         queries.updateLastReadChapter("book-1:1", "book-1")
 
         val book = queries.selectBookById("book-1").executeAsOneOrNull()
         assertEquals("book-1:1", book?.last_read_chapter_id)
+    }
+
+    @Test
+    fun givenVersionOneDatabase_whenMigrate_thenKeepsLocalBooksAndProgress() = runTest {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            driver.execute(null, """
+                CREATE TABLE book (
+                    id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, author TEXT NOT NULL,
+                    cover_url TEXT, description TEXT NOT NULL DEFAULT '', last_read_chapter_id TEXT,
+                    source TEXT NOT NULL DEFAULT 'ONLINE'
+                )
+            """.trimIndent(), 0)
+            driver.execute(null, """
+                CREATE TABLE chapter (
+                    id TEXT NOT NULL PRIMARY KEY, book_id TEXT NOT NULL, `index` INTEGER NOT NULL,
+                    title TEXT NOT NULL, content TEXT NOT NULL
+                )
+            """.trimIndent(), 0)
+            driver.execute(null, "INSERT INTO book VALUES ('local', '本地书', '作者', NULL, '', 'chapter', 'LOCAL')", 0)
+            driver.execute(null, "INSERT INTO chapter VALUES ('chapter', 'local', 0, '第一章', '离线正文')", 0)
+
+            ReaderDatabase.Schema.migrate(driver, 1, ReaderDatabase.Schema.version)
+
+            val queries = ReaderDatabase(driver).readerQueries
+            val book = queries.selectBookById("local").executeAsOne()
+            assertEquals("LOCAL", book.source)
+            assertEquals("chapter", book.last_read_chapter_id)
+            assertNull(book.source_url)
+            assertEquals("[]", book.tags_json)
+            assertEquals("离线正文", queries.selectChapterById("chapter").executeAsOne().content)
+            queries.insertBookSource("https://example.test", "测试书源", "{}")
+            assertEquals(1, queries.selectBookSources().executeAsList().size)
+        } finally {
+            driver.close()
+        }
     }
 }

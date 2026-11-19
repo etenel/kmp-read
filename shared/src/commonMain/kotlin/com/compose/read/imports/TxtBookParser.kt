@@ -16,8 +16,9 @@ class TxtBookParser {
      * @param content 文件原始文本
      * @param fileName 文件名（不含扩展名），用作书名与本地书 id
      */
-    fun parse(content: String, fileName: String): ParsedBook {
-        val bookId = "local:$fileName"
+    fun parse(content: String, fileName: String): ParsedBook = parse(content, fileName, "local:$fileName")
+
+    internal fun parse(content: String, fileName: String, bookId: String): ParsedBook {
         val normalized = content.replace("\r\n", "\n").replace('\r', '\n')
 
         val boundaries = findChapterBoundaries(normalized)
@@ -27,7 +28,9 @@ class TxtBookParser {
             boundaries.mapIndexed { index, boundary ->
                 val end = if (index + 1 < boundaries.size) boundaries[index + 1].start else normalized.length
                 val title = boundaries[index].title
-                val body = normalized.substring(boundary.start, end).trim()
+                val titleEnd = normalized.indexOf('\n', boundary.start)
+                val bodyStart = if (titleEnd < 0) end else (titleEnd + 1).coerceAtMost(end)
+                val body = normalized.substring(bodyStart, end).trim()
                 Chapter(
                     id = "$bookId:$index",
                     bookId = bookId,
@@ -82,16 +85,17 @@ class TxtBookParser {
     /** 判断一行是否为章节标题。 */
     internal fun isChapterTitle(line: String): Boolean {
         val trimmed = line.trim()
-        // 常见中文/英文章节标记。
-        val markers = listOf(
-            "序章", "序言", "楔子", "引子", "前言", "尾声", "后记", "番外",
-        )
         if (markers.any { trimmed == it || trimmed.startsWith("$it ") || trimmed.startsWith("$it　") }) {
             return true
         }
-        val chineseChapter = Regex("^第\\s*[0-9零一二三四五六七八九十百千两]+\\s*[章节回卷部篇]")
-        val englishChapter = Regex("^chapter\\s+[0-9ivxlcdm]+", RegexOption.IGNORE_CASE)
         return chineseChapter.containsMatchIn(trimmed) || englishChapter.containsMatchIn(trimmed)
+    }
+
+    private companion object {
+        val markers = listOf("序章", "序言", "楔子", "引子", "前言", "尾声", "后记", "番外")
+        // “第一章风起” is a common heading, but “第一章的正文” is a reference.
+        val chineseChapter = Regex("^第\\s*[0-9零一二三四五六七八九十百千两]+\\s*[章节回卷部篇]\\s*(?![\\s的])")
+        val englishChapter = Regex("^chapter\\s+[0-9ivxlcdm]+\\b", RegexOption.IGNORE_CASE)
     }
 }
 

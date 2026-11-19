@@ -2,7 +2,9 @@ package com.compose.read.ui
 
 import com.compose.read.data.BookRepository
 import com.compose.read.model.Book
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,7 +19,7 @@ data class BookshelfUiState(
 
 /**
  * 书架页面状态持有者。
- * 订阅 [uiState] 即可获得最新状态；初始化时触发远端刷新，失败时通过 [errorMessage] 提示。
+ * 初始化时按书源刷新已入架书籍的目录，失败时保留离线书架。
  */
 class BookshelfViewModel(
     private val repository: BookRepository,
@@ -25,27 +27,36 @@ class BookshelfViewModel(
 ) {
     private val _uiState = MutableStateFlow(BookshelfUiState(isLoading = true))
     val uiState: StateFlow<BookshelfUiState> = _uiState.asStateFlow()
+    private var refreshJob: Job? = null
 
     init {
         // 观察本地数据库，变更时自动推送新列表。
         scope.launch {
             repository.observeBooks().collect { books ->
-                _uiState.value = _uiState.value.copy(books = books, isLoading = false)
+                _uiState.value = _uiState.value.copy(books = books)
             }
         }
-        // 启动时从远端刷新。
+        // 无在线书籍时 refresh 不会发起任何网络请求。
         refresh()
     }
 
     /** 手动触发刷新，供重试/下拉使用；失败时更新 [errorMessage]。 */
     fun refresh() {
+        if (refreshJob?.isActive == true) return
         _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
-        scope.launch {
-            val success = runCatching { repository.refresh() }.getOrDefault(false)
-            _uiState.value = _uiState.value.copy(
-                isLoading = false,
-                errorMessage = if (success) null else "刷新失败，请检查网络后重试",
-            )
+        refreshJob = scope.launch {
+            try {
+                val success = repository.refresh()
+                _uiState.value = _uiState.value.copy(
+                    errorMessage = if (success) null else "部分目录刷新失败，请检查网络和书源",
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.value = _uiState.value.copy(errorMessage = error.message ?: "目录刷新失败，请重试")
+            } finally {
+                _uiState.value = _uiState.value.copy(isLoading = false)
+            }
         }
     }
 

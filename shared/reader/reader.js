@@ -1,0 +1,654 @@
+'use strict';
+
+const byId = id => document.getElementById(id);
+const stage = byId('stage'), sheet = byId('sheet'), other = byId('other'), fold = byId('fold');
+const flow = sheet.firstElementChild, spare = other.firstElementChild;
+const continuous = byId('continuous');
+const back = document.createElement('article');
+back.className = 'flow manuscript';
+fold.className = 'sheet';
+fold.append(back);
+const spoken = document.createElement('article');
+spoken.className = 'sr-only';
+stage.append(spoken);
+const dialog = byId('settings'), detail = byId('setting-detail');
+const choices = {
+    mode: {slide:'滑动', cover:'覆盖', curl:'仿真', scroll:'滚动'},
+    family: {sans:'黑体', serif:'衬线', mono:'等宽'},
+    script: {original:'原文', cn:'简体中文', tw:'繁體中文'},
+    appearance: {auto:'跟随应用', light:'浅色', dark:'深色'},
+    paper: {cream:'米白', white:'白纸', green:'豆绿', gray:'灰蓝', custom:'自定义'},
+};
+const swatches = [
+    ['墨黑','#242422'], ['深灰','#454c54'], ['石灰','#7c8794'], ['月白','#d9d7cf'], ['米白','#faf6ec'], ['纯白','#ffffff'],
+    ['深褐','#50372d'], ['陶红','#b05045'], ['暖橘','#ec956d'], ['浅杏','#f3d9c7'], ['奶黄','#f4e4b0'], ['绯粉','#efd9e2'],
+    ['墨绿','#263a30'], ['松绿','#54826e'], ['豆绿','#deebd9'], ['雾蓝','#e3e8ec'], ['海青','#347d95'], ['靛蓝','#34507d'],
+    ['夜灰','#202322'], ['深蓝','#252e3e'], ['藤紫','#775f94'], ['丁香','#dcd1ee'], ['茶褐','#88674c'], ['沙金','#d2b981'],
+];
+const colorSliders = ['color-hue','color-saturation','color-lightness'].map(byId);
+const defaults = {mode:'slide', family:'sans', size:18, leading:1.6, spacing:9, bold:false, script:'original', appearance:'auto',
+    light:{paper:'cream', ink:'#242422', background:'#faf6ec'}, dark:{paper:'custom', ink:'#d9d7cf', background:'#202322'}};
+const fonts = {sans:'system-ui, sans-serif', serif:'"Songti SC", "Noto Serif CJK SC", serif', mono:'ui-monospace, monospace'};
+const papers = {cream:['#242422','#faf6ec'], white:['#252525','#ffffff'], green:['#263a30','#deebd9'], gray:['#26313c','#e3e8ec']};
+let config = {...defaults}, chapter, darkApp = false, scale = 1;
+let anchor = 0, page = 0, count = 1, length = 0, entries = [], boundaries = new Map();
+let dragging = null, animation = 0, reflowFrame = 0, scrollFrame = 0, converters = {};
+let nativeState = '', pendingTheme = null;
+let controlsVisible = false, activeSetting = '';
+const sections = new Map(), requests = new Map(), failed = new Map();
+const pagedNeighbors = new Map();
+let pendingBoundary = 0, turningChapter = null;
+let nextRequest = 0;
+const clamp = (n,min,max) => Math.max(min, Math.min(max, n));
+const dark = () => config.appearance === 'auto' ? darkApp : config.appearance === 'dark';
+const scrolling = () => config.mode === 'scroll';
+function emit(type, data = {}) {
+    const event = {type, chapter:chapter?.id, ...data};
+    if (window.webkit?.messageHandlers?.reader) window.webkit.messageHandlers.reader.postMessage(event);
+    else if (window.ReaderNative) window.ReaderNative.event(JSON.stringify(event));
+}
+function settings(value) {
+    const parsed = value || {};
+    return {...defaults,...parsed,light:{...defaults.light,...parsed.light},dark:{...defaults.dark,...parsed.dark}};
+}
+function colors() { return config[dark() ? 'dark' : 'light']; }
+function drawPalette() {
+    const {background, ink} = colors();
+    document.documentElement.style.setProperty('--paper', background);
+    document.documentElement.style.setProperty('--ink', ink);
+    byId('ink').textContent = ink.toUpperCase();
+    byId('background').textContent = background.toUpperCase();
+    if (activeSetting === 'ink' || activeSetting === 'background') {
+        const current = colors()[activeSetting].toLowerCase();
+        byId('selected-color').textContent = current.toUpperCase();
+        for (const button of byId('swatches').children) {
+            button.setAttribute('aria-pressed', String(button.dataset.color === current));
+        }
+    }
+}
+function drawStyle() {
+    const style = document.documentElement.style;
+    drawPalette();
+    style.setProperty('--font', fonts[config.family]);
+    style.setProperty('--size', (config.size * scale) + 'px');
+    style.setProperty('--leading', config.leading);
+    style.setProperty('--spacing', config.spacing + 'px');
+    style.setProperty('--weight', config.bold ? '700' : '400');
+    style.colorScheme = dark() ? 'dark' : 'light';
+    document.documentElement.toggleAttribute('data-dark', dark());
+    stage.classList.toggle('scrolling', scrolling());
+    flow.setAttribute('aria-hidden', String(!scrolling()));
+    spoken.hidden = scrolling();
+    if (pendingTheme !== dark()) {
+        pendingTheme = dark();
+        emit('theme', {dark: dark(), appearance: config.appearance});
+    }
+}
+function setFields() {
+    const values = {...config,...colors()};
+    for (const [name, options] of Object.entries(choices)) {
+        byId(name).textContent = options[values[name]] || '';
+    }
+    byId('bold').checked = config.bold;
+    for (const name of ['size','leading','spacing']) byId(name).value = config[name];
+    byId('sizeValue').textContent = config.size;
+    byId('leadingValue').textContent = config.leading.toFixed(1) + ' 倍';
+    byId('spacingValue').textContent = config.spacing;
+}
+function convert(text) {
+    if (config.script === 'original') return text;
+    const target = config.script;
+    if (!converters[target]) converters[target] = OpenCC.Converter({from: target === 'tw' ? 'cn' : 'tw', to:target});
+    return converters[target](text);
+}
+function writeText(article, data) {
+    const paragraphs = [data.title,...data.text.replace(/\r\n?/g,'\n').split('\n')];
+    const entries = [];
+    let length = 0;
+    const fragment = document.createDocumentFragment();
+    paragraphs.forEach((raw, i) => {
+        const block = document.createElement(i === 0 ? 'h1' : 'p');
+        // Use text nodes so markup in a downloaded book remains readable text.
+        const original = raw || '\u00a0';
+        const converted = convert(original);
+        const node = document.createTextNode(converted);
+        block.append(node);
+        entries.push({node, start:length, size: original.length});
+        length += original.length;
+        fragment.append(block);
+    });
+    article.replaceChildren(fragment);
+    return {entries,length,node:article};
+}
+function buildText() {
+    ({entries, length} = writeText(flow, chapter));
+    spare.replaceChildren();
+    back.replaceChildren();
+}
+function entryAt(offset, entries) {
+    let lo = 0, hi = entries.length - 1;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (entries[mid].start <= offset) lo = mid;
+        else hi = mid - 1;
+    }
+    return entries[lo];
+}
+function charPosition(offset, part = {entries,length,node:flow}) {
+    const entry = entryAt(clamp(offset, 0, part.length - 1), part.entries);
+    if (!entry) return {x:0,y:0};
+    const local = clamp(Math.floor((offset - entry.start) * entry.node.length / entry.size), 0, entry.node.length - 1);
+    const range = document.createRange();
+    range.setStart(entry.node,local);
+    range.setEnd(entry.node,local + 1);
+    const rect = range.getBoundingClientRect(), box = part.node.getBoundingClientRect();
+    return {x:rect.left - box.left, y:rect.top - box.top};
+}
+function firstOffset(test, part) {
+    let lo = 0, hi = part?.length ?? length;
+    while (lo < hi) {
+        const middle = Math.floor((lo + hi) / 2);
+        if (test(charPosition(middle, part))) hi = middle;
+        else lo = middle + 1;
+    }
+    return lo;
+}
+function pageStart(index) {
+    if (index <= 0) return 0;
+    if (index >= count) return length;
+    if (!boundaries.has(index)) boundaries.set(index, firstOffset(pos => pos.x >= index * stage.clientWidth - 1));
+    return boundaries.get(index);
+}
+function accessiblePage() {
+    if (scrolling() || !entries.length) return;
+    const from = pageStart(page), until = pageStart(page + 1);
+    const fragment = document.createDocumentFragment();
+    for (let i = entries.indexOf(entryAt(from, entries)); i < entries.length; i++) {
+        const e = entries[i];
+        if (e.start >= until) break;
+        const block = document.createElement(i ? 'p' : 'h1');
+        const start = Math.max(0,Math.floor((from-e.start)*e.node.length/e.size));
+        const end = Math.min(e.node.length,Math.ceil((until-e.start)*e.node.length/e.size));
+        block.textContent = e.node.data.slice(start,end);
+        fragment.append(block);
+    }
+    spoken.replaceChildren(fragment);
+}
+function report() {
+    if (!chapter) return;
+    byId('previous').textContent = scrolling() ? '上一章' : '上一页';
+    byId('next').textContent = scrolling() ? '下一章' : '下一页';
+    byId('previous').disabled = !chapter.previous && (scrolling() || page === 0);
+    byId('next').disabled = !chapter.next && (scrolling() || page === count-1);
+    byId('progress').textContent = '第 ' + (chapter.index+1) + '/' + chapter.total + ' 章' + (scrolling() ? '' : ' · ' + (page+1) + '/' + count + ' 页');
+    emit('position', {anchor, page:page+1, count});
+    if (!scrolling()) {
+        if (page <= 1) prepareBoundary(-1);
+        if (page >= count - 2) prepareBoundary(1);
+    }
+}
+function shift(article,index) { article.style.transform = 'translateX(' + (-index * stage.clientWidth) + 'px)'; }
+function cleanTurn() {
+    cancelAnimationFrame(animation); animation = 0; dragging = null;
+    if (turningChapter) {
+        spare.replaceChildren(); back.replaceChildren();
+        turningChapter = null;
+    }
+    for (const el of [sheet,other,fold]) {
+        el.style.transform = ''; el.style.clipPath = ''; el.style.zIndex = ''; el.style.boxShadow = '';
+    }
+    other.style.display = 'none'; fold.style.display = 'none';
+    if (!scrolling()) shift(flow,page);
+}
+function addSection(data) {
+    const node = document.createElement('article');
+    node.className = 'manuscript';
+    const part = {...writeText(node, data), data};
+    sections.set(data.index, part);
+    return part;
+}
+function resetScroll() {
+    sections.clear(); requests.clear(); failed.clear();
+    continuous.replaceChildren(addSection(chapter).node);
+}
+function topOf(node) {
+    return node.getBoundingClientRect().top - sheet.getBoundingClientRect().top + sheet.scrollTop;
+}
+function withScrollHeld(change) {
+    const current = sections.get(chapter.index)?.node;
+    const y = current?.getBoundingClientRect().top;
+    change();
+    if (current && y !== undefined) sheet.scrollTop += current.getBoundingClientRect().top - y;
+}
+function loadAdjacent(direction, go = false) {
+    const index = chapter.index + direction;
+    const part = sections.get(index);
+    if (part) {
+        if (go) sheet.scrollTop = topOf(part.node);
+        return;
+    }
+    if (index < 0 || index >= chapter.total) return;
+    const pending = requests.get(index);
+    if (pending) { pending.go ||= go; return; }
+    const retry = failed.get(index);
+    if (retry) {
+        if (!go) return;
+        withScrollHeld(() => retry.remove());
+        failed.delete(index);
+    }
+    const request = ++nextRequest;
+    requests.set(index, {request, go});
+    emit('prepare', {direction, request});
+}
+function showAdjacent({request, document: data, error}) {
+    if (!chapter) return;
+    if (!scrolling()) {
+        const entry = [...pagedNeighbors.values()].find(candidate => candidate.request === request);
+        if (!entry) return;
+        if (data?.index === chapter.index + entry.direction) entry.data = data;
+        else entry.failed = true;
+        if (pendingBoundary === entry.direction) {
+            pendingBoundary = 0;
+            turn(entry.direction);
+        }
+        return;
+    }
+    const pending = [...requests].find(([, value]) => value.request === request);
+    if (!pending) return;
+    const [index, entry] = pending;
+    requests.delete(index);
+    if (Math.abs(index - chapter.index) !== 1) return;
+    if (data?.index === index) {
+        const part = addSection(data);
+        withScrollHeld(() => index < chapter.index ? continuous.prepend(part.node) : continuous.append(part.node));
+        if (entry.go) sheet.scrollTop = topOf(part.node);
+    } else {
+        const retry = document.createElement('button');
+        retry.textContent = (error || '章节加载失败') + ' · 重试';
+        retry.onclick = () => loadAdjacent(index - chapter.index, true);
+        failed.set(index, retry);
+        withScrollHeld(() => index < chapter.index ? continuous.prepend(retry) : continuous.append(retry));
+    }
+}
+function requestNearEdges() {
+    const part = sections.get(chapter.index);
+    if (!part) return;
+    const top = topOf(part.node);
+    if (sheet.scrollTop - top <= sheet.clientHeight * .65) loadAdjacent(-1);
+    if (top + part.node.offsetHeight - sheet.scrollTop <= sheet.clientHeight * 1.65) loadAdjacent(1);
+}
+function updateScrollPosition() {
+    if (!chapter || !scrolling()) return;
+    const probe = sheet.scrollTop + 1;
+    let visible;
+    for (const part of sections.values()) {
+        if ((!visible || part.data.index > visible.data.index) && topOf(part.node) <= probe) visible = part;
+    }
+    if (!visible) return;
+    if (visible.data.id !== chapter.id) {
+        emit('visible', {to: visible.data.id});
+        chapter = visible.data;
+        withScrollHeld(() => {
+            for (const index of new Set([...sections.keys(), ...requests.keys(), ...failed.keys()])) {
+                if (Math.abs(index - chapter.index) <= 1) continue;
+                sections.get(index)?.node.remove(); sections.delete(index);
+                failed.get(index)?.remove(); failed.delete(index);
+                requests.delete(index);
+            }
+        });
+    }
+    const y = sheet.scrollTop - topOf(visible.node);
+    anchor = y <= 1 ? 0 : clamp(firstOffset(p => p.y >= y, visible), 0, visible.length - 1);
+    report();
+    requestNearEdges();
+}
+function layout() {
+    reflowFrame = 0;
+    if (!chapter || !stage.clientWidth || !stage.clientHeight) return;
+    cleanTurn(); boundaries.clear();
+    if (scrolling()) {
+        const part = sections.get(chapter.index);
+        if (!part) return;
+        continuous.style.setProperty('--viewport-height', sheet.clientHeight + 'px');
+        count = 1; page = 0;
+        anchor = clamp(anchor, 0, part.length - 1);
+        sheet.scrollTop = topOf(part.node) + (anchor === 0 ? 0 : charPosition(anchor,part).y);
+        requestNearEdges();
+    } else {
+        const wanted = anchor < 0 ? length - 1 : clamp(anchor,0,Math.max(0,length-1));
+        sheet.scrollTop = 0;
+        const gap = parseFloat(getComputedStyle(flow).columnGap) || (stage.clientWidth-flow.clientWidth);
+        count = Math.max(1, Math.ceil((flow.scrollWidth + gap - 1) / stage.clientWidth));
+        page = clamp(Math.floor((charPosition(wanted).x + 1)/stage.clientWidth),0,count - 1);
+        shift(flow,page);
+        anchor = wanted;
+    }
+    accessiblePage(); report();
+}
+function scheduleLayout() {
+    cancelAnimationFrame(reflowFrame);
+    reflowFrame = requestAnimationFrame(layout);
+}
+window.reader = {
+    setChapter(value) {
+        const changed = !chapter || chapter.id !== value.id || chapter.text !== value.text || chapter.title !== value.title;
+        chapter = value;
+        if (changed) {
+            pagedNeighbors.clear(); pendingBoundary = 0;
+            anchor = value.anchor ?? 0;
+            if (scrolling()) resetScroll(); else buildText();
+        }
+        if (changed) { drawStyle(); scheduleLayout(); }
+        else report();
+    },
+    setEnvironment(value) {
+        const wasScrolling = scrolling();
+        const previousScript = config.script;
+        const data = JSON.stringify(value.settings || {});
+        if (nativeState !== data) {
+            nativeState = data;
+            config = settings(value.settings);
+        }
+        darkApp = value.dark;
+        scale = clamp(value.scale || 1, .5, 3);
+        refreshText(wasScrolling, previousScript);
+        drawStyle(); setFields(); scheduleLayout();
+    },
+    setAdjacent: showAdjacent,
+    setControls,
+    openSettings() {
+        if (dialog.open) return;
+        setFields(); dialog.showModal(); emit('settings',{open:true});
+    },
+    closeSettings() { if (detail.open) detail.close(); else if (dialog.open) dialog.close(); },
+    turn(direction) { turn(direction); }
+};
+function refreshText(wasScrolling, previousScript) {
+    if (!chapter) return;
+    if (wasScrolling !== scrolling()) { pagedNeighbors.clear(); pendingBoundary = 0; }
+    if (scrolling()) {
+        if (!wasScrolling || !sections.size) resetScroll();
+        else if (previousScript !== config.script) {
+            for (const part of sections.values()) Object.assign(part, writeText(part.node, part.data));
+        }
+    } else if (wasScrolling || previousScript !== config.script) {
+        sections.clear(); requests.clear(); failed.clear(); continuous.replaceChildren();
+        buildText();
+    }
+}
+function saveSettings() {
+    nativeState = JSON.stringify(config);
+    emit('save',{settings:config});
+}
+function updateSetting(id, value) {
+    const wasScrolling = scrolling(), previousScript = config.script;
+    if (id === 'paper') {
+        colors().paper = value;
+        if (papers[value]) [colors().ink,colors().background] = papers[value];
+    } else if (['size','leading','spacing'].includes(id)) config[id] = Number(value);
+    else config[id] = value;
+    refreshText(wasScrolling, previousScript);
+    drawStyle(); setFields(); scheduleLayout();
+    saveSettings();
+}
+function hexToHsl(hex) {
+    const [r, g, b] = hex.slice(1).match(/../g).map(channel => parseInt(channel,16) / 255);
+    const max = Math.max(r,g,b), min = Math.min(r,g,b), delta = max - min, light = (max + min) / 2;
+    if (delta === 0) return [0,0,Math.round(light * 100)];
+    const hue = max === r ? (g - b) / delta : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+    return [Math.round((hue * 60 + 360) % 360) % 360,
+        Math.round(delta / (1 - Math.abs(2 * light - 1)) * 100), Math.round(light * 100)];
+}
+function hslToHex(hue, saturation, lightness) {
+    const light = lightness / 100, amplitude = saturation / 100 * Math.min(light, 1 - light);
+    const channels = [0,8,4].map(n => {
+        const k = (n + hue / 30) % 12;
+        const channel = light - amplitude * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+        return Math.round(channel * 255).toString(16).padStart(2,'0');
+    });
+    return '#' + channels.join('');
+}
+function setColor(value, syncSliders) {
+    Object.assign(colors(),{[activeSetting]:value, paper:'custom'});
+    if (syncSliders) hexToHsl(value).forEach((part,i) => { colorSliders[i].value = part; });
+    byId('paper').textContent = choices.paper.custom;
+    drawPalette();
+}
+for (const [name, color] of swatches) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.dataset.color = color;
+    button.setAttribute('aria-label', name + ' ' + color.toUpperCase());
+    button.style.setProperty('--swatch', color);
+    button.onclick = () => { setColor(color, true); saveSettings(); };
+    byId('swatches').append(button);
+}
+for (const slider of colorSliders) {
+    slider.oninput = () => setColor(hslToHex(...colorSliders.map(field => field.valueAsNumber)), false);
+    slider.onchange = saveSettings;
+}
+function openDetail(button) {
+    const id = button.dataset.setting;
+    activeSetting = id;
+    const title = button.firstChild.textContent.trim();
+    byId('detail-title').textContent = title;
+    const list = byId('choices'), palette = byId('palette'), options = choices[id];
+    list.hidden = !options; palette.hidden = Boolean(options);
+    if (options) {
+        const selected = id === 'paper' ? colors().paper : config[id];
+        list.replaceChildren(...Object.entries(options).map(([value, label]) => {
+            const choice = document.createElement('button');
+            choice.type = 'button'; choice.textContent = label;
+            choice.className = 'setting-row';
+            choice.setAttribute('aria-pressed', String(value === selected));
+            choice.onclick = () => { updateSetting(id,value); detail.close(); };
+            return choice;
+        }));
+    } else {
+        byId('color-label').textContent = title;
+        hexToHsl(colors()[id]).forEach((part,i) => { colorSliders[i].value = part; });
+        drawPalette();
+    }
+    detail.showModal();
+    detail.scrollTop = 0;
+}
+for (const button of dialog.querySelectorAll('[data-setting]')) button.onclick = () => openDetail(button);
+dialog.addEventListener('input', event => {
+    const {id,value,checked} = event.target;
+    if (['size','leading','spacing','bold'].includes(id)) updateSetting(id, id === 'bold' ? checked : value);
+});
+byId('done').onclick = () => dialog.close();
+byId('detail-back').onclick = byId('detail-done').onclick = () => detail.close();
+dialog.addEventListener('close', () => emit('settings',{open:false}));
+detail.addEventListener('close', () => { if (!detail.open) activeSetting = ''; });
+for (const panel of [dialog,detail]) panel.addEventListener('click', event => {
+    if (event.target !== panel) return;
+    const r = panel.getBoundingClientRect();
+    if (event.clientX<r.left || event.clientX>r.right || event.clientY<r.top || event.clientY>r.bottom) panel.close();
+});
+function copyText(article) {
+    if (!article.childNodes.length) article.append(...Array.from(flow.children, el => el.cloneNode(true)));
+}
+function polygon(points) {
+    return 'polygon(' + points.map(p => p[0].toFixed(2)+'px '+p[1].toFixed(2)+'px').join(',') + ')';
+}
+// Intersect the page rectangle with the crease. Reflecting the lifted section
+// around that line makes the back of the paper track the finger.
+function cut(points, distance, keepPositive) {
+    const result = [];
+    for (let i=0;i<points.length;i++) {
+        const a=points[i], b=points[(i+1)%points.length], da=distance(a), db=distance(b);
+        if ((da >= 0) === keepPositive) result.push(a);
+        if ((da<0)!==(db<0)) {
+            const ratio = da/(da-db);
+            result.push([a[0]+(b[0]-a[0])*ratio,a[1]+(b[1]-a[1])*ratio]);
+        }
+    }
+    return result;
+}
+function renderTurn(dir,progress,corner) {
+    const w=stage.clientWidth, h=stage.clientHeight;
+    const t = clamp(progress, .0001, .9999);
+    other.style.display = 'block';
+    if (config.mode === 'slide') {
+        sheet.style.transform = 'translateX('+(-dir*t*w)+'px)';
+        other.style.transform = 'translateX('+(dir*(1-t)*w)+'px)';
+        return;
+    }
+    const front = dir > 0 ? sheet : other;
+    front.style.zIndex='2';
+    const amount = dir > 0 ? t : 1-t;
+    if (config.mode === 'cover') {
+        front.style.transform = 'translateX('+(-amount*w)+'px)';
+        front.style.boxShadow = '5px 0 18px #0004';
+        return;
+    }
+    const cy = corner < h/2 ? 0 : h;
+    const dx = 2*amount*w, dy = (cy === 0 ? -1 : 1)*Math.sin(Math.PI*amount)*Math.min(h*.45,w*.6);
+    const hyp = Math.hypot(dx,dy), nx=dx/hyp, ny=dy/hyp;
+    const d=nx*(w-dx/2)+ny*(cy-dy/2);
+    const distance = ([x,y]) => nx*x + ny*y - d;
+    const rect=[[0,0],[w,0],[w,h],[0,h]];
+    front.style.clipPath = polygon(cut(rect,distance,false));
+    const lifted = cut(rect,distance,true);
+    fold.style.display='block';
+    fold.style.clipPath=polygon(lifted);
+    fold.style.transformOrigin='0 0';
+    fold.style.transform='matrix('+[1-2*nx*nx,-2*nx*ny,-2*nx*ny,1-2*ny*ny,2*nx*d,2*ny*d].join(',')+')';
+    fold.style.setProperty('--turn-shade','linear-gradient('+((Math.atan2(ny,nx)*180/Math.PI)+90)+'deg,#0002, var(--paper) 68%,#0003)');
+}
+function begin(dir) {
+    let target = page + dir;
+    if (target < 0 || target >= count) {
+        const data = pagedNeighbors.get(dir)?.data;
+        if (!data) return false;
+        writeText(spare, data);
+        target = 0;
+        if (dir < 0) {
+            other.style.display = 'block';
+            const gap = parseFloat(getComputedStyle(spare).columnGap) || (stage.clientWidth-spare.clientWidth);
+            target = Math.max(0, Math.ceil((spare.scrollWidth + gap - 1) / stage.clientWidth) - 1);
+            other.style.display = 'none';
+        }
+        turningChapter = data;
+    } else copyText(spare);
+    shift(spare,target);
+    if (config.mode === 'curl') {
+        if (turningChapter && dir < 0) back.replaceChildren(...Array.from(spare.children, node => node.cloneNode(true)));
+        else copyText(back);
+        shift(back,dir > 0 ? page : target);
+    }
+    return true;
+}
+function prepareBoundary(dir) {
+    if (!(dir < 0 ? chapter?.previous : chapter?.next) || pagedNeighbors.has(dir)) return;
+    const request = ++nextRequest;
+    pagedNeighbors.set(dir, {direction:dir, request});
+    emit('prepare', {direction:dir, request});
+}
+function boundary(dir) {
+    if (!(dir < 0 ? chapter?.previous : chapter?.next)) return;
+    if (pagedNeighbors.get(dir)?.failed) {
+        pagedNeighbors.delete(dir);
+        emit('chapter',{direction:dir, fromEnd:dir < 0});
+    } else {
+        pendingBoundary = dir;
+        prepareBoundary(dir);
+    }
+}
+function animate(dir,start,end,corner) {
+    const started=performance.now();
+    const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 250*Math.abs(end-start);
+    function tick(now) {
+        const t = duration ? Math.min(1,(now-started)/duration) : 1;
+        renderTurn(dir,start+(end-start)*(1-(1-t)**3),corner);
+        if (t<1) animation=requestAnimationFrame(tick);
+        else {
+            if (end === 1 && turningChapter) {
+                const data = turningChapter;
+                cleanTurn();
+                emit('visible', {to:data.id});
+                window.reader.setChapter({...data, anchor:dir < 0 ? -1 : 0});
+                cancelAnimationFrame(reflowFrame);
+                layout();
+                return;
+            }
+            if (end===1) { page+=dir; anchor=pageStart(page); }
+            cleanTurn(); accessiblePage(); report();
+        }
+    }
+    animation=requestAnimationFrame(tick);
+}
+function turn(dir) {
+    if (!chapter || dialog.open || animation) return;
+    pendingBoundary = 0;
+    if (scrolling()) { loadAdjacent(dir, true); return; }
+    if (!begin(dir)) { boundary(dir); return; }
+    animate(dir,0,1,stage.clientHeight);
+}
+function setControls(visible) {
+    controlsVisible = visible;
+    byId('reader-controls').hidden = !visible;
+    const toggle = byId('controls-toggle');
+    toggle.setAttribute('aria-expanded', String(visible));
+    toggle.textContent = visible ? '隐藏阅读工具' : '显示阅读工具';
+}
+function toggleControls() {
+    if (!chapter || dialog.open) return;
+    setControls(!controlsVisible);
+    emit('controls', {visible:controlsVisible});
+}
+byId('controls-toggle').onclick = toggleControls;
+byId('previous').onclick=() => turn(-1);
+byId('next').onclick=() => turn(1);
+stage.addEventListener('pointerdown', e => {
+    if (!chapter || animation || dialog.open || !e.isPrimary || e.target.closest('button') || e.button !== 0) return;
+    pendingBoundary = 0;
+    dragging={id:e.pointerId,x:e.clientX,y:e.clientY,time:performance.now(),dir:0,progress:0,valid:false};
+});
+stage.addEventListener('pointermove', e => {
+    if (!dragging || dragging.id!==e.pointerId) return;
+    const dx=e.clientX-dragging.x, dy=e.clientY-dragging.y;
+    if (!dragging.dir && Math.abs(dy)>10 && Math.abs(dy)>=Math.abs(dx)) { dragging=null; return; }
+    if (scrolling()) return;
+    if (!dragging.dir && Math.abs(dx)>10 && Math.abs(dx)>Math.abs(dy)*1.2) {
+        if (window.getSelection()?.toString()) { dragging=null; return; }
+        dragging.dir = dx<0 ? 1 : -1;
+        dragging.valid = begin(dragging.dir);
+        stage.setPointerCapture(e.pointerId);
+    }
+    if (!dragging.dir) return;
+    dragging.progress=clamp(-dragging.dir*dx/stage.clientWidth,0,1);
+    if (dragging.valid) renderTurn(dragging.dir,dragging.progress,dragging.y-stage.getBoundingClientRect().top);
+});
+function release(e, cancel) {
+    const drag=dragging;
+    if (!drag || drag.id!==e.pointerId) return;
+    dragging=null;
+    const dx=e.clientX-drag.x, dy=e.clientY-drag.y;
+    if (!drag.dir) {
+        if (!cancel && Math.hypot(dx,dy)<8 && performance.now()-drag.time<400 && !window.getSelection()?.toString()) {
+            const box = stage.getBoundingClientRect();
+            const x = (e.clientX-box.left)/box.width, y = (e.clientY-box.top)/box.height;
+            if (x>=.28 && x<=.72 && y>=.20 && y<=.80) toggleControls();
+            if (!scrolling() && (x<.28 || x>.72)) turn(x<.28 ? -1 : 1);
+        }
+        return;
+    }
+    const finish=!cancel && (drag.progress>.24 || (drag.progress>.07 && performance.now()-drag.time<360));
+    if (drag.valid) animate(drag.dir,drag.progress,finish?1:0,drag.y-stage.getBoundingClientRect().top);
+    else if (finish) boundary(drag.dir);
+}
+stage.addEventListener('pointerup',e=>release(e,false));
+stage.addEventListener('pointercancel',e=>release(e,true));
+document.addEventListener('keydown',e=>{
+    if (!dialog.open && ['ArrowRight','ArrowLeft'].includes(e.key)) { e.preventDefault(); turn(e.key==='ArrowRight'?1:-1); }
+});
+sheet.addEventListener('scroll',() => {
+    if (!scrolling() || scrollFrame || !chapter) return;
+    scrollFrame=requestAnimationFrame(()=>{
+        scrollFrame=0;
+        if (!reflowFrame) updateScrollPosition();
+    });
+},{passive:true});
+new ResizeObserver(scheduleLayout).observe(stage);
+emit('ready');

@@ -1,0 +1,10 @@
+ALTER TABLE book ADD COLUMN source_url TEXT;
+ALTER TABLE book ADD COLUMN book_url TEXT;
+ALTER TABLE book ADD COLUMN toc_url TEXT;
+ALTER TABLE chapter ADD COLUMN url TEXT;
+
+CREATE TABLE book_source (
+    source_url TEXT NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    definition TEXT NOT NULL
+);

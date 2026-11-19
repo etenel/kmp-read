@@ -2,289 +2,162 @@ package com.compose.read.android.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.material.ExperimentalMaterialApi
+import androidx.compose.material.pullrefresh.PullRefreshIndicator
+import androidx.compose.material.pullrefresh.pullRefresh
+import androidx.compose.material.pullrefresh.rememberPullRefreshState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.compose.read.android.LocalShelfAppearance
+import com.compose.read.android.ShelfThemeDialog
 import com.compose.read.model.Book
 import com.compose.read.model.BookSource
 import com.compose.read.ui.BookshelfViewModel
 
-/**
- * 书架页面：展示书籍列表，点击某本书进入阅读页；支持刷新与导入本地书籍。
- */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterialApi::class)
 @Composable
 fun BookshelfScreen(
     viewModel: BookshelfViewModel,
     onBookClick: (Book) -> Unit,
     onAddLocalBook: () -> Unit,
+    onDiscovery: () -> Unit,
+    onScanLocalBooks: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsState()
-
+    val appearance = LocalShelfAppearance.current
+    var menu by remember { mutableStateOf(false) }
+    var theme by rememberSaveable { mutableStateOf(false) }
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("书架") },
-                actions = {
-                    TextButton(onClick = onAddLocalBook) { Text("添加本地书") }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                ),
-            )
+            TopAppBar(title = { Text("书架", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold) }, actions = {
+                TextButton(onClick = onDiscovery) { Text("发现") }
+                Box {
+                    TextButton(onClick = { menu = true }) { Text("管理") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("添加本地书") }, onClick = { menu = false; onAddLocalBook() })
+                        DropdownMenuItem(text = { Text("扫描文件夹") }, onClick = { menu = false; onScanLocalBooks() })
+                        DropdownMenuItem(text = { Text("主题与外观") }, onClick = { menu = false; theme = true })
+                        DropdownMenuItem(text = { Text("刷新目录") }, enabled = !state.isLoading,
+                            onClick = { menu = false; viewModel.refresh() })
+                    }
+                }
+            })
         },
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
-            when {
-                state.isLoading && state.books.isEmpty() ->
-                    CircularProgressIndicator(Modifier.align(Alignment.Center))
-
-                state.errorMessage != null && state.books.isEmpty() ->
-                    ErrorState(
-                        message = state.errorMessage!!,
-                        onRetry = { viewModel.refresh() },
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-
-                state.books.isEmpty() -> EmptyBookshelf(
-                    onAddLocalBook = onAddLocalBook,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-
-                else -> BookList(
-                    books = state.books,
-                    onBookClick = onBookClick,
-                    onRefresh = { viewModel.refresh() },
-                    // 列表末项避开导航栏，滚动能贴到屏幕底缘。
-                    // 当前 foundation 版本没有 PaddingValues 相加的运算符，手动合并。
-                    contentPadding = mergedContentPadding(
-                        16.dp,
-                        WindowInsets.navigationBars.asPaddingValues(),
-                    ),
-                )
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("全部书籍 · " + state.books.size, Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = appearance::toggleLayout) { Text(if (appearance.grid) "列表视图" else "网格视图") }
             }
-            // 已有内容时，刷新失败以轻量提示展示在底部。
-            if (state.errorMessage != null && state.books.isNotEmpty()) {
-                RefreshErrorBanner(
-                    message = state.errorMessage!!,
-                    onRetry = { viewModel.refresh() },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding(),
-                )
-            }
-        }
-    }
-}
-
-/**
- * 合并固定内边距与窗口 insets 内边距：当前 foundation 版本没有 PaddingValues 的 `+` 运算符。
- * 左右两侧内边距对称，无需按布局方向区分。
- */
-@Composable
-private fun mergedContentPadding(all: Dp, insets: PaddingValues): PaddingValues {
-    return PaddingValues(
-        start = all + insets.calculateLeftPadding(LocalLayoutDirection.current),
-        top = all + insets.calculateTopPadding(),
-        end = all + insets.calculateRightPadding(LocalLayoutDirection.current),
-        bottom = all + insets.calculateBottomPadding(),
-    )
-}
-
-@Composable
-private fun EmptyBookshelf(onAddLocalBook: () -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("书架空空如也", style = MaterialTheme.typography.titleMedium)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "去书城添加一些书，或导入本地 txt 书籍",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(12.dp))
-        Button(onClick = onAddLocalBook) { Text("导入本地书籍") }
-    }
-}
-
-@Composable
-private fun ErrorState(message: String, onRetry: () -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(message, style = MaterialTheme.typography.bodyLarge)
-        Spacer(Modifier.height(12.dp))
-        Button(onClick = onRetry) { Text("重试") }
-    }
-}
-
-@Composable
-private fun RefreshErrorBanner(message: String, onRetry: () -> Unit, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier.fillMaxWidth().padding(16.dp),
-        color = MaterialTheme.colorScheme.errorContainer,
-        shape = RoundedCornerShape(8.dp),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = message,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            TextButton(onClick = onRetry) { Text("重试") }
-        }
-    }
-}
-
-@Composable
-private fun BookList(
-    books: List<Book>,
-    onBookClick: (Book) -> Unit,
-    onRefresh: () -> Unit,
-    contentPadding: PaddingValues,
-) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            TextButton(
-                onClick = onRefresh,
-                modifier = Modifier,
-            ) { Text("刷新") }
-        }
-        items(books, key = { it.id }) { book ->
-            BookCard(book = book, onClick = { onBookClick(book) })
-        }
-    }
-}
-
-@Composable
-private fun BookCard(book: Book, onClick: () -> Unit) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        tonalElevation = 2.dp,
-    ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BookCover(book)
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = book.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = book.author,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (book.description.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = book.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (book.source == BookSource.LOCAL) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "本地",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+            Divider(color = MaterialTheme.colorScheme.outlineVariant)
+            state.errorMessage?.let { message ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(message, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = viewModel::refresh) { Text("重试") }
                 }
             }
+            val pullState = rememberPullRefreshState(state.isLoading, viewModel::refresh)
+            Box(Modifier.fillMaxSize().pullRefresh(pullState)) {
+                LazyVerticalGrid(
+                    modifier = Modifier.fillMaxSize(),
+                    columns = if (appearance.grid) GridCells.Adaptive(96.dp) else GridCells.Fixed(1),
+                    contentPadding = PaddingValues(vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (appearance.grid) 22.dp else 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(state.books, key = { it.id }) { book ->
+                        val click = Modifier.fillMaxWidth().clickable { onBookClick(book) }
+                        if (appearance.grid) {
+                            Column(click) {
+                                BookCover(book, Modifier.fillMaxWidth().aspectRatio(.72f))
+                                Spacer(Modifier.height(7.dp))
+                                BookTitle(book)
+                                BookByline(book)
+                                BookActivity(book, compact = true)
+                            }
+                        } else {
+                            Row(click, horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                BookCover(book, Modifier.size(62.dp, 86.dp))
+                                Column {
+                                    BookTitle(book)
+                                    BookByline(book)
+                                    BookActivity(book, compact = false)
+                                    if (book.description.isNotBlank()) Text(book.description, style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (state.books.isEmpty() && !state.isLoading) {
+                    Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("还没有藏书", style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(16.dp))
+                        Button(onClick = onDiscovery) { Text("去发现找书") }
+                        TextButton(onClick = onAddLocalBook) { Text("导入本地书籍") }
+                        TextButton(onClick = onScanLocalBooks) { Text("扫描文件夹") }
+                    }
+                }
+                PullRefreshIndicator(state.isLoading, pullState, Modifier.align(Alignment.TopCenter),
+                    backgroundColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.primary)
+            }
         }
     }
+    if (theme) ShelfThemeDialog { theme = false }
 }
 
 @Composable
-private fun BookCover(book: Book) {
-    Box(
-        modifier = Modifier
-            .size(width = 64.dp, height = 88.dp)
-            .background(
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                shape = RoundedCornerShape(6.dp),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (!book.coverUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = book.coverUrl,
-                contentDescription = book.title,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        shape = RoundedCornerShape(6.dp),
-                    ),
-            )
-        } else {
-            Text(
-                text = book.title.take(1),
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-            )
-        }
+private fun BookActivity(book: Book, compact: Boolean) {
+    val progress = if (compact || book.readingChapterTitle.isNullOrBlank()) book.readingProgress
+        else "${book.readingProgress} · ${book.readingChapterTitle}"
+    Text(progress, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
+        maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text("最新 · ${book.latestChapterTitle ?: "暂无章节"}", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = if (compact) 2 else 1, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+private fun BookTitle(book: Book) {
+    Text(book.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+        maxLines = 2, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+private fun BookByline(book: Book) {
+    val author = book.author.ifBlank { if (book.source == BookSource.LOCAL) "本地 TXT" else "" }
+    if (author.isNotBlank()) Text(author, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, overflow = TextOverflow.Ellipsis)
+    if (book.tags.isNotEmpty()) Text(book.tags.joinToString(" · "), style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+}
+
+private val clothColors = listOf(Color(0xff425d69), Color(0xff6b4f50), Color(0xff697455), Color(0xff5a596f), Color(0xff876c48))
+
+@Composable
+private fun BookCover(book: Book, modifier: Modifier) {
+    val cloth = clothColors[Math.floorMod(book.title.hashCode(), clothColors.size)]
+    Box(modifier.clip(RoundedCornerShape(3.dp, 6.dp, 6.dp, 3.dp)).background(cloth)) {
+        Text(book.title, Modifier.align(Alignment.CenterStart).padding(start = 11.dp, end = 7.dp),
+            color = Color.White, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if (!book.coverUrl.isNullOrBlank()) AsyncImage(model = book.coverUrl, contentDescription = null,
+            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        Spacer(Modifier.fillMaxHeight().width(4.dp).background(Color.Black.copy(alpha = .14f)))
     }
 }

@@ -3,13 +3,17 @@ package com.compose.read.ui
 import com.compose.read.data.BookRepository
 import com.compose.read.model.Book
 import com.compose.read.model.Chapter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
-/** 阅读页面的 UI 状态。 */
+/** 阅读页面状态；目录无需预先下载所有正文。 */
 data class ReaderUiState(
     val book: Book? = null,
     val chapter: Chapter? = null,
@@ -19,47 +23,80 @@ data class ReaderUiState(
     val hasPrevious: Boolean = false,
     val hasNext: Boolean = false,
     val isLoading: Boolean = true,
+    val errorMessage: String? = null,
 )
 
-/**
- * 阅读页面状态持有者，负责加载章节与切换上/下一章。
- */
 class ReaderViewModel(
     private val repository: BookRepository,
     private val book: Book,
     private val scope: CoroutineScope,
+    private val progressScope: CoroutineScope = scope,
 ) {
-    private val _uiState = MutableStateFlow(ReaderUiState(book = book, isLoading = true))
+    private val _uiState = MutableStateFlow(ReaderUiState(book = book))
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
-
-    private val chapters = mutableListOf<Chapter>()
+    private var chapters: List<Chapter> = emptyList()
     private var currentIndex = 0
+    private var loadJob: Job? = null
+    private var requestVersion = 0
+    private var loadedChapter: Chapter? = null
+    private val bodies = ReaderChapterLoader(repository, scope)
+    private val progressLock = Mutex()
 
     init {
-        scope.launch {
-            val loaded = repository.getChapters(book.id)
-            chapters.addAll(loaded)
-            // 优先从上次阅读进度恢复章节，否则回到第一章。
-            val startIndex = chapters.indexOfFirst { it.id == book.lastReadChapterId }
-                .let { if (it < 0) 0 else it }
-            _uiState.value = buildState(startIndex)
+        loadDirectory()
+    }
+
+    private fun loadDirectory() {
+        val version = ++requestVersion
+        loadJob?.cancel()
+        _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
+        loadJob = scope.launch {
+            try {
+                val loaded = repository.getChapters(book.id)
+                if (version != requestVersion) return@launch
+                chapters = loaded
+                currentIndex = chapters.indexOfFirst { it.id == book.lastReadChapterId }.coerceAtLeast(0)
+                if (chapters.isEmpty()) {
+                    _uiState.value = buildState(isLoading = false, error = "暂无章节，请返回书架刷新目录")
+                } else {
+                    bodies.focus(chapters, currentIndex)
+                    _uiState.value = buildState(isLoading = true)
+                    loadCurrentChapter(version)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (version == requestVersion) {
+                    _uiState.value = buildState(isLoading = false, error = error.message ?: "目录加载失败，请重试")
+                }
+            }
         }
     }
 
-    private fun buildState(index: Int): ReaderUiState {
-        val safeIndex = index.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
-        currentIndex = safeIndex
-        return ReaderUiState(
-            book = book,
-            chapter = chapters.getOrNull(safeIndex),
-            chapterIndex = safeIndex,
-            chapterCount = chapters.size,
-            chapters = chapters,
-            hasPrevious = safeIndex > 0,
-            hasNext = safeIndex < chapters.size - 1,
-            isLoading = false,
-        )
+    private suspend fun loadCurrentChapter(version: Int) {
+        val entry = chapters.getOrNull(currentIndex) ?: return
+        val chapter = bodies.load(entry)
+        if (version == requestVersion) showChapter(chapter)
     }
+
+    private fun showChapter(chapter: Chapter) {
+        loadedChapter = chapter
+        _uiState.value = buildState(isLoading = false)
+        bodies.preloadAhead(chapters, currentIndex)
+        recordProgress(chapter.id)
+    }
+
+    private fun buildState(isLoading: Boolean, error: String? = null): ReaderUiState = ReaderUiState(
+        book = book,
+        chapter = loadedChapter ?: chapters.getOrNull(currentIndex),
+        chapterIndex = currentIndex,
+        chapterCount = chapters.size,
+        chapters = chapters,
+        hasPrevious = currentIndex > 0,
+        hasNext = currentIndex < chapters.size - 1,
+        isLoading = isLoading,
+        errorMessage = error,
+    )
 
     fun currentState(): ReaderUiState = _uiState.value
 
@@ -71,17 +108,91 @@ class ReaderViewModel(
         if (currentState().hasNext) jumpToChapter(currentIndex + 1)
     }
 
-    /** 跳转到指定章节（供目录/上下章使用）并持久化阅读进度。 */
     fun jumpToChapter(index: Int) {
-        if (index == currentIndex) return
-        val newState = buildState(index)
-        _uiState.value = newState
-        saveProgress()
+        if (chapters.isEmpty()) return
+        val target = index.coerceIn(chapters.indices)
+        if (target == currentIndex && currentState().errorMessage == null) return
+        currentIndex = target
+        loadSelectedChapter()
     }
 
-    /** 记录阅读进度到仓库。 */
+    /** A scrolling reader may ask for the neighbor sooner than the background queue. */
+    fun prepareAdjacent(fromId: String, direction: Int, complete: (Chapter?, String?) -> Unit) {
+        val index = currentIndex + direction
+        if ((direction != -1 && direction != 1) || currentState().chapter?.id != fromId ||
+            currentState().isLoading || currentState().errorMessage != null || index !in chapters.indices) return
+        val entry = chapters[index]
+        bodies.cached(entry.id)?.let { complete(it, null); return }
+        val version = requestVersion
+        scope.launch {
+            try {
+                val chapter = bodies.load(entry)
+                if (version == requestVersion && index in currentIndex - 1..currentIndex + 1) complete(chapter, null)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (version == requestVersion && index in currentIndex - 1..currentIndex + 1) {
+                    complete(null, error.message ?: "正文加载失败")
+                }
+            }
+        }
+    }
+
+    fun showPreparedChapter(fromId: String, toId: String): Boolean {
+        if (currentState().chapter?.id != fromId || currentState().isLoading || currentState().errorMessage != null) return false
+        val index = listOf(currentIndex - 1, currentIndex + 1).firstOrNull {
+            chapters.getOrNull(it)?.id == toId
+        } ?: return false
+        val chapter = bodies.cached(toId) ?: return false
+        currentIndex = index
+        bodies.focus(chapters, index)
+        showChapter(chapter)
+        return true
+    }
+
+    fun retry() {
+        if (chapters.isEmpty()) loadDirectory() else loadSelectedChapter()
+    }
+
+    private fun loadSelectedChapter() {
+        val version = ++requestVersion
+        loadJob?.cancel()
+        bodies.focus(chapters, currentIndex)
+        val entry = chapters.getOrNull(currentIndex) ?: return
+        loadedChapter = null
+        bodies.cached(entry.id)?.let { showChapter(it); return }
+        _uiState.value = buildState(isLoading = true)
+        loadJob = scope.launch {
+            try {
+                loadCurrentChapter(version)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (version == requestVersion) {
+                    _uiState.value = buildState(isLoading = false, error = error.message ?: "正文加载失败，请重试")
+                }
+            }
+        }
+    }
+
     fun saveProgress() {
-        val chapterId = currentState().chapter?.id ?: return
-        scope.launch { repository.saveReadingProgress(book.id, chapterId) }
+        val state = currentState()
+        if (state.isLoading || state.errorMessage != null) return
+        val chapterId = state.chapter?.id ?: return
+        recordProgress(chapterId)
+    }
+
+    private fun recordProgress(chapterId: String) {
+        progressScope.launch {
+            progressLock.withLock {
+                try {
+                    repository.saveReadingProgress(book.id, chapterId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A failed bookmark write must not replace a readable chapter.
+                }
+            }
+        }
     }
 }

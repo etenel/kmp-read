@@ -3,6 +3,10 @@ package com.compose.read
 import com.compose.read.data.BookRepository
 import com.compose.read.model.Book
 import com.compose.read.model.Chapter
+import com.compose.read.source.ExploreCategory
+import com.compose.read.source.LegadoBookSource
+import com.compose.read.source.SourceBook
+import com.compose.read.source.SourceEditorDraft
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -31,7 +35,7 @@ class FakeBookRepository(
     override suspend fun getBooks(): List<Book> = books.value
 
     override suspend fun getChapters(bookId: String): List<Chapter> =
-        chapters[bookId].orEmpty()
+        chapters[bookId].orEmpty().map { it.copy(content = "") }
 
     override suspend fun getChapter(chapterId: String): Chapter? =
         chapters.values.flatten().firstOrNull { it.id == chapterId }
@@ -52,9 +56,26 @@ class FakeBookRepository(
         books.value = books.value + book
     }
 
+    override suspend fun importLocalTxt(content: String, title: String): Boolean = error("Unused in view model tests")
+
     override suspend fun deleteBook(bookId: String) {
         books.value = books.value.filterNot { it.id == bookId }
     }
+
+    override suspend fun getBookSources(): List<LegadoBookSource> = emptyList()
+    override suspend fun getBookSourceDefinition(sourceUrl: String): String = error("No sources")
+    override suspend fun saveBookSource(draft: SourceEditorDraft, originalUrl: String?): String = error("No sources")
+    override suspend fun previewBookSource(draft: SourceEditorDraft, searchKey: String?, readFirstChapter: Boolean): String =
+        error("No sources")
+    override suspend fun importBookSources(json: String): Int = 0
+    override suspend fun importBookSourcesFromUrl(url: String): Int = 0
+    override suspend fun deleteBookSource(sourceUrl: String) = Unit
+    override suspend fun deleteBookSources(sourceUrls: List<String>) { sourceUrls.forEach { deleteBookSource(it) } }
+    override suspend fun getExploreCategories(sourceUrl: String): List<ExploreCategory> = emptyList()
+    override suspend fun searchBooks(sourceUrl: String, key: String, page: Int): List<SourceBook> = emptyList()
+    override suspend fun exploreBooks(sourceUrl: String, url: String, page: Int): List<SourceBook> = emptyList()
+    override suspend fun addOnlineBook(book: SourceBook): Book = error("Not used in this fake")
+    override suspend fun switchBookSource(current: Book, chapter: Chapter?, replacement: SourceBook): Book = error("Not used in this fake")
 
     companion object {
         fun sampleBooks(): List<Book> = listOf(

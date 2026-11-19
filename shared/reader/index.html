@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'none'; connect-src 'none';">
+<title>正文</title>
+<link rel="stylesheet" href="reader.css">
+</head>
+<body>
+<main id="stage" aria-label="章节正文">
+  <div id="sheet" class="sheet"><article class="flow manuscript"></article><div id="continuous"></div></div>
+  <div id="other" class="sheet" aria-hidden="true"><article class="flow manuscript"></article></div>
+  <div id="fold" aria-hidden="true"></div>
+</main>
+<button id="controls-toggle" class="sr-only" type="button" aria-expanded="false">显示阅读工具</button>
+<nav id="reader-controls" aria-label="阅读进度" hidden>
+  <button id="previous">上一页</button><output id="progress" aria-live="polite"></output><button id="next">下一页</button>
+</nav>
+<dialog id="settings" aria-labelledby="settings-title">
+  <header><h2 id="settings-title">阅读设置</h2><button type="button" class="panel-action" id="done">完成</button></header>
+  <div class="panel-content">
+    <section class="settings-group" aria-label="排版">
+      <button class="setting-row" type="button" data-setting="mode">翻页方式<output id="mode"></output></button>
+      <button class="setting-row" type="button" data-setting="family">字体<output id="family"></output></button>
+      <label class="setting-row" for="size">字号 <span><output id="sizeValue" aria-hidden="true"></output><input id="size" type="range" min="12" max="40" step="1"></span></label>
+      <label class="setting-row" for="leading">行距 <span><output id="leadingValue" aria-hidden="true"></output><input id="leading" type="range" min="1.1" max="2.4" step=".1"></span></label>
+      <label class="setting-row" for="spacing">段距 <span><output id="spacingValue" aria-hidden="true"></output><input id="spacing" type="range" min="0" max="36" step="1"></span></label>
+      <label class="setting-row">加粗<input id="bold" type="checkbox"></label>
+      <button class="setting-row" type="button" data-setting="script">简繁转换<output id="script"></output></button>
+    </section>
+    <section class="settings-group" aria-label="外观">
+      <button class="setting-row" type="button" data-setting="appearance">明暗模式<output id="appearance"></output></button>
+      <button class="setting-row" type="button" data-setting="paper">纸张<output id="paper"></output></button>
+      <button class="setting-row" type="button" data-setting="ink"><span class="color-caption">文字颜色</span><output id="ink"></output></button>
+      <button class="setting-row" type="button" data-setting="background"><span class="color-caption">背景颜色</span><output id="background"></output></button>
+    </section>
+  </div>
+</dialog>
+<dialog id="setting-detail" aria-labelledby="detail-title">
+  <header>
+    <button type="button" class="panel-action" id="detail-back" aria-label="返回阅读设置">‹</button>
+    <h2 id="detail-title"></h2>
+    <button type="button" class="panel-action" id="detail-done">完成</button>
+  </header>
+  <div class="panel-content">
+    <div id="choices" class="settings-group" role="group" aria-labelledby="detail-title"></div>
+    <div id="palette" hidden>
+      <div class="palette-preview"><span id="color-label"></span><output id="selected-color"></output></div>
+      <div id="swatches" class="swatches" role="group" aria-label="颜色预设"></div>
+      <div class="settings-group palette-sliders" aria-label="自定义颜色">
+        <label class="setting-row">色相<input id="color-hue" type="range" min="0" max="359" step="1"></label>
+        <label class="setting-row">饱和度<input id="color-saturation" type="range" min="0" max="100" step="1"></label>
+        <label class="setting-row">明度<input id="color-lightness" type="range" min="0" max="100" step="1"></label>
+      </div>
+    </div>
+  </div>
+</dialog>
+<script src="vendor/opencc-1.4.2.js"></script><script src="reader.js"></script>
+</body></html>

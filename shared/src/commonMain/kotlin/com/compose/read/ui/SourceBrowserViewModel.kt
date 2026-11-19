@@ -1,0 +1,254 @@
+package com.compose.read.ui
+
+import com.compose.read.data.BookRepository
+import com.compose.read.model.Book
+import com.compose.read.source.BookSourceEditor
+import com.compose.read.source.ExploreCategory
+import com.compose.read.source.LegadoBookSource
+import com.compose.read.source.SourceBook
+import com.compose.read.source.SourceEditorDraft
+import com.compose.read.source.isObsoleteSource
+import com.compose.read.source.parseExploreCategories
+import io.ktor.client.plugins.HttpRequestTimeoutException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+data class SourceBrowserUiState(
+    val sources: List<LegadoBookSource> = emptyList(),
+    val selectedSourceUrl: String? = null,
+    val categories: List<ExploreCategory> = emptyList(),
+    val selectedCategory: ExploreCategory? = null,
+    val categoryNotice: String? = null,
+    val searchQuery: String? = null,
+    val canRetryListing: Boolean = false,
+    val books: List<SourceBook> = emptyList(),
+    val isLoading: Boolean = false,
+    val message: String? = null,
+    val page: Int = 1,
+    val canLoadMore: Boolean = false,
+) {
+    val obsoleteSources: List<LegadoBookSource> get() = sources.filter { it.isObsoleteSource }
+
+    fun categoryOptions(source: LegadoBookSource): SourceCategoryOptions {
+        if (!source.enabled) return SourceCategoryOptions(notice = "此书源已停用")
+        return try {
+            val options = parseExploreCategories(source)
+            SourceCategoryOptions(options, if (options.isEmpty()) "此书源没有发现分类" else null)
+        } catch (e: Exception) {
+            SourceCategoryOptions(notice = "发现分类不可用：${e.message ?: "规则解析失败"}")
+        }
+    }
+
+    fun filteredSources(query: String): List<LegadoBookSource> {
+        val term = query.trim()
+        return sources.filter {
+            it.bookSourceName.contains(term, ignoreCase = true) ||
+                it.bookSourceUrl.contains(term, ignoreCase = true) ||
+                it.bookSourceGroup.orEmpty().contains(term, ignoreCase = true)
+        }
+    }
+}
+
+data class SourceCategoryOptions(val categories: List<ExploreCategory> = emptyList(), val notice: String? = null)
+
+/** 两端共用书源导入、搜索和发现状态；同一时间只发起一个用户操作。 */
+class SourceBrowserViewModel(
+    private val repository: BookRepository,
+    private val scope: CoroutineScope,
+) {
+    private val state = MutableStateFlow(SourceBrowserUiState())
+    val uiState = state.asStateFlow()
+    private var failedPage: Int? = null
+
+    init { reload() }
+
+    fun reload() = perform {
+        state.value = state.value.copy(sources = repository.getBookSources())
+    }
+
+    fun importSources(json: String, onFinished: (String?) -> Unit = {}) {
+        if (state.value.isLoading) { onFinished("书源正在加载，请稍后导入"); return }
+        perform {
+            try {
+                val input = json.trim()
+                val count = if (input.startsWith("https://", true) || input.startsWith("http://", true)) {
+                    repository.importBookSourcesFromUrl(input)
+                } else repository.importBookSources(input)
+                state.value = state.value.copy(sources = repository.getBookSources(), message = "已导入 $count 个书源")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                onFinished(if (error is HttpRequestTimeoutException) "下载超时，请重试或从本地文件导入。" else error.message ?: "导入失败，请重试")
+                return@perform
+            }
+            onFinished(null)
+        }
+    }
+
+    fun loadSourceDraft(url: String, onLoaded: (SourceEditorDraft) -> Unit) = perform {
+        onLoaded(BookSourceEditor.fromJson(repository.getBookSourceDefinition(url)))
+    }
+
+    fun saveSourceDraft(draft: SourceEditorDraft, originalUrl: String?, onFinished: (String?) -> Unit) {
+        if (state.value.isLoading) { onFinished("书源正在加载，请稍后保存"); return }
+        perform {
+            try {
+                repository.saveBookSource(draft, originalUrl)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onFinished(e.message ?: "保存失败")
+                return@perform
+            }
+            state.value = state.value.copy(sources = repository.getBookSources())
+            if (state.value.selectedSourceUrl == originalUrl && originalUrl != null) select(originalUrl)
+            onFinished(null)
+        }
+    }
+
+    fun previewDraft(draft: SourceEditorDraft, searchKey: String?, readFirstChapter: Boolean, onResult: (String) -> Unit) {
+        scope.launch {
+            val result = try {
+                repository.previewBookSource(draft, searchKey, readFirstChapter)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.message ?: "网站试运行失败"
+            }
+            onResult(result)
+        }
+    }
+
+    fun selectSource(url: String) = perform { select(url) }
+
+    fun deleteSelectedSource() = perform {
+        val url = state.value.selectedSourceUrl ?: return@perform
+        delete(listOf(url))
+    }
+
+    fun deleteSources(urls: List<String>) = perform { delete(urls) }
+
+    private suspend fun delete(urls: List<String>) {
+        if (urls.isEmpty()) return
+        if (urls.size == 1) repository.deleteBookSource(urls.single()) else repository.deleteBookSources(urls)
+        state.value = state.value.copy(sources = repository.getBookSources())
+        if (state.value.selectedSourceUrl in urls) select(null)
+        state.value = state.value.copy(message = "已删除 ${urls.distinct().size} 个书源")
+    }
+
+    private suspend fun select(url: String?) {
+        failedPage = null
+        state.value = state.value.copy(
+            selectedSourceUrl = url, selectedCategory = null, categoryNotice = null, searchQuery = null,
+            categories = emptyList(), books = emptyList(), canRetryListing = false,
+            page = 1, canLoadMore = false,
+        )
+        if (url != null) {
+            if (state.value.sources.firstOrNull { it.bookSourceUrl == url }?.enabled == false) {
+                state.value = state.value.copy(categoryNotice = "此书源已停用，可在管理菜单中编辑。")
+                return
+            }
+            try {
+                val categories = repository.getExploreCategories(url)
+                state.value = state.value.copy(categories = categories)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val canSearch = state.value.sources.any { it.bookSourceUrl == url && it.searchUrl.isNotBlank() }
+                val reason = error.message ?: "规则解析失败"
+                state.value = state.value.copy(categoryNotice = "发现分类不可用：$reason" + if (canSearch) "。仍可使用搜索。" else "")
+            }
+        }
+    }
+
+    fun search(key: String) {
+        if (key.isBlank()) return
+        perform {
+            state.value = state.value.copy(selectedCategory = null, searchQuery = key.trim())
+            loadPage(1)
+        }
+    }
+
+    fun explore(category: ExploreCategory) = perform {
+        openCategory(category)
+    }
+
+    fun exploreFrom(url: String, category: ExploreCategory) = perform {
+        if (url != state.value.selectedSourceUrl) select(url)
+        openCategory(category)
+    }
+
+    private suspend fun openCategory(category: ExploreCategory) {
+        require(category.url.isNotBlank() && category in state.value.categories) { "此分类不属于当前书源" }
+        state.value = state.value.copy(selectedCategory = category, searchQuery = null)
+        loadPage(1)
+    }
+
+    fun backToCategories() {
+        if (state.value.isLoading) return
+        failedPage = null
+        state.value = state.value.copy(
+            selectedCategory = null, searchQuery = null, books = emptyList(), message = null,
+            page = 1, canLoadMore = false, canRetryListing = false,
+        )
+    }
+
+    fun loadMore() = perform {
+        if (state.value.canLoadMore) loadPage(state.value.page + 1)
+    }
+
+    fun retryListing() = perform { failedPage?.let { loadPage(it) } }
+
+    fun addBook(book: SourceBook, onAdded: (Book) -> Unit) = perform {
+        val saved = repository.addOnlineBook(book)
+        state.value = state.value.copy(message = "已加入书架：${saved.title}")
+        onAdded(saved)
+    }
+
+    private suspend fun loadPage(page: Int) {
+        val source = state.value.selectedSourceUrl ?: error("请先导入并选择书源")
+        failedPage = null
+        state.value = state.value.copy(canRetryListing = false)
+        if (page == 1) state.value = state.value.copy(books = emptyList(), page = 1, canLoadMore = false)
+        val categoryUrl = state.value.selectedCategory?.url
+        val key = state.value.searchQuery
+        val results = try {
+            when {
+                key != null -> repository.searchBooks(source, key, page)
+                categoryUrl != null -> repository.exploreBooks(source, categoryUrl, page)
+                else -> return
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failedPage = page
+            state.value = state.value.copy(canRetryListing = true, message = e.message ?: "书籍列表加载失败")
+            return
+        }
+        val old = if (page == 1) emptyList() else state.value.books
+        val merged = (old + results).distinctBy { it.bookUrl }
+        state.value = state.value.copy(
+            books = merged, page = page, canLoadMore = merged.size > old.size,
+            message = if (merged.isEmpty()) "没有找到书籍，请更换关键词或分类" else null,
+        )
+    }
+
+    private fun perform(action: suspend () -> Unit) {
+        if (state.value.isLoading) return
+        state.value = state.value.copy(isLoading = true, message = null)
+        scope.launch {
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state.value = state.value.copy(message = e.message ?: "操作失败，请重试")
+            } finally {
+                state.value = state.value.copy(isLoading = false)
+            }
+        }
+    }
+}

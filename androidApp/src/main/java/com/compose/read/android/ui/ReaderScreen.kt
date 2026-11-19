@@ -1,228 +1,294 @@
 package com.compose.read.android.ui
 
-import androidx.compose.foundation.background
+import android.content.Context
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.compose.read.data.BookRepository
 import com.compose.read.model.Book
+import com.compose.read.model.BookSource
+import com.compose.read.model.Chapter
 import com.compose.read.ui.ReaderViewModel
+import com.compose.read.ui.SourceSwitchViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import kotlin.math.roundToInt
 
-/**
- * 阅读页正文背景色：夜间模式与浅色纸面配色。
- */
-object ReaderColors {
-    val NightBg = Color(0xFF1A1A1A)
-    val PaperBg = Color(0xFFFFFBF5)
-}
-
-/**
- * 阅读页面：展示章节正文，支持上一章/下一章、章节目录与阅读设置（字号/夜间模式）。
- * [darkMode] 状态提升至调用方，便于与系统栏图标颜色联动。
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderScreen(
     repository: BookRepository,
     book: Book,
+    progressScope: CoroutineScope,
     darkMode: Boolean,
     onDarkModeChange: (Boolean) -> Unit,
     onBack: () -> Unit,
+    onSourceSwitched: (Book) -> Unit,
 ) {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("reader_layout", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
-    val viewModel = remember(book.id) {
-        ReaderViewModel(repository, book, scope)
-    }
+    val viewModel = remember(book.id, repository) { ReaderViewModel(repository, book, scope, progressScope) }
     val state by viewModel.uiState.collectAsState()
-
     var showCatalog by rememberSaveable { mutableStateOf(false) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
-    var fontSize by rememberSaveable { mutableFloatStateOf(16f) }
+    var showSourceSwitch by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var controlsVisible by remember(book.id) { mutableStateOf(false) }
+    var web by remember { mutableStateOf<WebView?>(null) }
+    var settings by remember { mutableStateOf(prefs.getString("settings", null) ?: "{}") }
+    val settingValues = remember(settings) { runCatching { JSONObject(settings) }.getOrDefault(JSONObject()) }
+    val actualDark = when (settingValues.optString("appearance")) {
+        "light" -> false
+        "dark" -> true
+        else -> darkMode
+    }
+    LaunchedEffect(actualDark) { onDarkModeChange(actualDark) }
+    val palette = settingValues.optJSONObject(if (actualDark) "dark" else "light")
+    val paper = readerColor(palette?.optString("background"), if (actualDark) 0xff202322 else 0xfffaf6ec)
+    val ink = readerColor(palette?.optString("ink"), if (actualDark) 0xffd9d7cf else 0xff242422)
+    val controlsInk = if (actualDark) Color(0xffe3e8e6) else Color(0xff24332f)
+    val controlsPaper = if (actualDark) Color(0xff202725) else Color(0xfff8faf8)
+    val positionKey = "position_" + book.id
+    val fontScale = LocalDensity.current.fontScale
+    var targetChapter by rememberSaveable(book.id) { mutableStateOf("") }
+    var targetAnchor by rememberSaveable(book.id) { mutableIntStateOf(0) }
+    fun jump(index: Int, anchor: Int) {
+        val chapter = state.chapters.getOrNull(index) ?: return
+        if (state.isLoading || index == state.chapterIndex) return
+        targetChapter = chapter.id
+        targetAnchor = anchor
+        viewModel.jumpToChapter(index)
+    }
+    fun closeSettings() { web?.evaluateJavascript("window.reader?.closeSettings()", null) }
+    BackHandler(settingsOpen) { closeSettings() }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(state.book?.title ?: "") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Text("‹", fontSize = 32.sp)
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { showCatalog = true }) { Text("目", fontSize = 18.sp) }
-                    IconButton(onClick = { showSettings = true }) { Text("设", fontSize = 18.sp) }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                ),
-            )
-        },
-        bottomBar = {
-            if (!state.isLoading) {
-                // bottomBar slot 不自动应用窗口 insets，需手动避开导航栏；
-                // navigationBarsPadding 已含手势条/三键导航栏高度，底部无需再加内边距。
-                Surface(
-                    modifier = Modifier.navigationBarsPadding(),
-                    color = if (darkMode) ReaderColors.NightBg else MaterialTheme.colorScheme.surface,
-                ) {
-                    ReaderControls(
-                        hasPrevious = state.hasPrevious,
-                        hasNext = state.hasNext,
-                        chapterLabel = "${state.chapterIndex + 1}/${state.chapterCount}",
-                        onPrevious = { viewModel.previous() },
-                        onNext = { viewModel.next() },
-                    )
-                }
-            }
-        },
-    ) { innerPadding ->
-        // 底部内边距由 bottomBar 高度决定，正文贴到操作栏上沿即可；
-        // 再叠加 padding 底部值会与 bottomBar 高度重复，产生空白。
-        val bottomPad = if (state.isLoading) innerPadding.calculateBottomPadding() else 0.dp
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(top = innerPadding.calculateTopPadding(), bottom = bottomPad),
-        ) {
+        containerColor = paper,
+        contentColor = ink,
+    ) { inner ->
+        Box(Modifier.fillMaxSize().padding(inner)) {
+            val chapter = state.chapter
             when {
                 state.isLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                else -> ReaderContent(
-                    title = state.chapter!!.title,
-                    content = state.chapter!!.content,
-                    fontSize = fontSize,
-                    darkMode = darkMode,
+                state.errorMessage != null -> Column(Modifier.align(Alignment.Center).padding(24.dp)) {
+                    Text(state.errorMessage!!)
+                    TextButton(onClick = viewModel::retry) { Text("重试") }
+                }
+                chapter == null -> Text("暂无章节", Modifier.align(Alignment.Center))
+                else -> key(book.id) {
+                    val initialAnchor = remember(chapter.id) {
+                        when (chapter.id) {
+                            targetChapter -> targetAnchor
+                            prefs.getString(positionKey + ".chapter", null) -> prefs.getInt(positionKey + ".anchor", 0)
+                            else -> 0
+                        }
+                    }
+                    val document = remember(chapter.id, chapter.title, chapter.content, state.chapterIndex, state.chapterCount) {
+                        chapterDocument(chapter, state.chapterIndex, state.chapterCount)
+                            .put("anchor", initialAnchor).toString()
+                    }
+                    val environment = remember(darkMode, fontScale, settings) {
+                        JSONObject().put("dark", darkMode).put("scale", fontScale.toDouble()).put("settings", settingValues).toString()
+                    }
+                    ReaderPage(document, environment, controlsVisible, onWeb = { web = it; if (it == null) settingsOpen = false }) { message ->
+                        val current = viewModel.currentState()
+                        val currentId = current.chapter?.id ?: return@ReaderPage
+                        if (current.isLoading || current.errorMessage != null ||
+                            message.optString("chapter") != currentId) return@ReaderPage
+                        when (message.optString("type")) {
+                            "chapter" -> jump(current.chapterIndex + message.optInt("direction"), if (message.optBoolean("fromEnd")) -1 else 0)
+                            "prepare" -> {
+                                val direction = message.optInt("direction")
+                                val request = message.optInt("request")
+                                val page = web ?: return@ReaderPage
+                                viewModel.prepareAdjacent(currentId, direction) { loaded, error ->
+                                    if (page !== web) return@prepareAdjacent
+                                    val reply = JSONObject().put("request", request)
+                                        .put("error", error ?: JSONObject.NULL)
+                                        .put("document", loaded?.let {
+                                            chapterDocument(it, current.chapterIndex + direction, current.chapterCount)
+                                        } ?: JSONObject.NULL)
+                                    page.evaluateJavascript("window.reader.setAdjacent($reply)", null)
+                                }
+                            }
+                            "visible" -> viewModel.showPreparedChapter(currentId, message.optString("to"))
+                            "position" -> {
+                                val offset = message.optInt("anchor").coerceAtLeast(0)
+                                prefs.edit().putString(positionKey + ".chapter", currentId).putInt(positionKey + ".anchor", offset).apply()
+                                if (targetChapter == currentId) targetAnchor = offset
+                            }
+                            "save" -> message.optJSONObject("settings")?.let {
+                                settings = it.toString()
+                                prefs.edit().putString("settings", settings).apply()
+                            }
+                            "settings" -> settingsOpen = message.optBoolean("open")
+                            "controls" -> controlsVisible = message.optBoolean("visible")
+                        }
+                    }
+                }
+            }
+            if (!settingsOpen && (controlsVisible || state.errorMessage != null || (!state.isLoading && chapter == null))) {
+                TopAppBar(
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                    title = { Text(book.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    navigationIcon = { TextButton(onClick = onBack) { Text("返回", color = controlsInk) } },
+                    actions = {
+                        TextButton(enabled = state.chapters.isNotEmpty(), onClick = { showCatalog = true }) { Text("目录", color = controlsInk) }
+                        if (book.source == BookSource.ONLINE) {
+                            TextButton(enabled = !state.isLoading, onClick = { showSourceSwitch = true }) { Text("换源", color = controlsInk) }
+                        }
+                        TextButton(enabled = web != null, onClick = { web?.evaluateJavascript("window.reader?.openSettings()", null) }) { Text("排版", color = controlsInk) }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = controlsPaper, titleContentColor = controlsInk),
                 )
             }
         }
     }
-
-    if (showCatalog) {
-        ReaderCatalog(
-            state = state,
-            onDismiss = { showCatalog = false },
-            onSelect = { index ->
-                viewModel.jumpToChapter(index)
-                showCatalog = false
-            },
-        )
+    if (showCatalog) ReaderCatalog(state, { showCatalog = false }) { index ->
+        jump(index, 0)
+        showCatalog = false
     }
-
-    if (showSettings) {
-        ReaderSettings(
-            fontSize = fontSize,
-            darkMode = darkMode,
-            onFontSizeChange = { fontSize = it },
-            onDarkModeChange = onDarkModeChange,
-            onDismiss = { showSettings = false },
-        )
+    if (showSourceSwitch) SourceSwitchDialog(repository, book, state.chapter, onDismiss = { showSourceSwitch = false }) {
+        showSourceSwitch = false
+        onSourceSwitched(it)
     }
 }
 
 @Composable
-private fun ReaderContent(
-    title: String,
-    content: String,
-    fontSize: Float,
-    darkMode: Boolean,
-) {
-    val bg = if (darkMode) ReaderColors.NightBg else ReaderColors.PaperBg
-    val textColor = if (darkMode) Color(0xFFD8D8D8) else Color(0xFF222222)
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(bg)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = textColor,
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = content,
-            style = MaterialTheme.typography.bodyLarge,
-            fontSize = fontSize.sp,
-            lineHeight = (fontSize * 1.7).sp,
-            color = textColor,
-        )
-        Spacer(Modifier.height(24.dp))
-    }
+private fun SourceSwitchDialog(repository: BookRepository, book: Book, chapter: Chapter?, onDismiss: () -> Unit, onSwitch: (Book) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val model = remember(repository, book.id) { SourceSwitchViewModel(repository, book, scope) }
+    val state by model.uiState.collectAsState()
+    LaunchedEffect(model) { model.findSources() }
+    DisposableEffect(model) { onDispose { model.close() } }
+    AlertDialog(
+        onDismissRequest = { if (!state.switching) onDismiss() },
+        title = { Text("更换书源") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state.currentSourceName.isNotBlank()) Text("当前书源：${state.currentSourceName}")
+                if (state.isSearching || state.switching) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text(if (state.switching) "正在加载所选书源" else "正在查找同一本书（${state.checked}/${state.total}）")
+                }
+                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (state.matches.isEmpty() && !state.isSearching && state.error == null) Text("没有找到可切换的书源")
+                LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                    items(state.matches, key = { it.book.sourceUrl }) { match ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(match.sourceName)
+                                Text(listOf(match.book.name, match.book.author).filter(String::isNotBlank).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            TextButton(enabled = !state.switching, onClick = { model.select(match, chapter, onSwitch) }) { Text("切换") }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(enabled = !state.switching, onClick = onDismiss) { Text("关闭") } },
+        dismissButton = {
+            if (!state.isSearching && !state.switching) TextButton(onClick = model::findSources) { Text("重新查找") }
+        },
+    )
 }
 
+private fun chapterDocument(chapter: Chapter, index: Int, total: Int): JSONObject =
+    JSONObject().put("id", chapter.id).put("title", chapter.title).put("text", chapter.content)
+        .put("index", index).put("total", total).put("previous", index > 0).put("next", index + 1 < total)
+
+private fun readerColor(value: String?, fallback: Long): Color =
+    value?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() } ?: Color(fallback)
+
+private class ReaderMessages(val dispatch: (String) -> Unit) {
+    @JavascriptInterface fun event(message: String) = dispatch(message)
+}
+
+@Suppress("SetJavaScriptEnabled")
 @Composable
-private fun ReaderControls(
-    hasPrevious: Boolean,
-    hasNext: Boolean,
-    chapterLabel: String,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
+private fun ReaderPage(
+    document: String,
+    environment: String,
+    controlsVisible: Boolean,
+    onWeb: (WebView?) -> Unit,
+    onEvent: (JSONObject) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            // 上下对称 8dp：底部不留额外内边距，避免与导航栏 inset 叠加后操作栏过高。
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OutlinedButton(onClick = onPrevious, enabled = hasPrevious) {
-            Text("上一章")
-        }
-        Text(
-            text = chapterLabel,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Button(onClick = onNext, enabled = hasNext) {
-            Text("下一章")
+    val context = LocalContext.current
+    val action by rememberUpdatedState(onEvent)
+    val reportWeb by rememberUpdatedState(onWeb)
+    var ready by remember { mutableStateOf(false) }
+    val browser = remember(context) {
+        WebView(context).apply {
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            settings.javaScriptEnabled = true
+            settings.textZoom = 100
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.blockNetworkLoads = true
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+                override fun onPageFinished(view: WebView, url: String) { ready = true }
+            }
+            addJavascriptInterface(ReaderMessages { raw ->
+                post { runCatching { JSONObject(raw) }.getOrNull()?.let { action(it) } }
+            }, "ReaderNative")
+            loadUrl("file:///android_asset/index.html")
         }
     }
+    DisposableEffect(browser) {
+        reportWeb(browser)
+        onDispose {
+            reportWeb(null)
+            browser.removeJavascriptInterface("ReaderNative")
+            browser.destroy()
+        }
+    }
+    LaunchedEffect(ready, browser, environment) {
+        if (ready) browser.evaluateJavascript("window.reader.setEnvironment($environment)", null)
+    }
+    LaunchedEffect(ready, browser, document) {
+        if (ready) browser.evaluateJavascript("window.reader.setChapter($document)", null)
+    }
+    LaunchedEffect(ready, browser, controlsVisible) {
+        if (ready) browser.evaluateJavascript("window.reader.setControls($controlsVisible)", null)
+    }
+    AndroidView(factory = { browser }, modifier = Modifier.fillMaxSize())
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -232,67 +298,74 @@ private fun ReaderCatalog(
     onDismiss: () -> Unit,
     onSelect: (Int) -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = state.chapterIndex.coerceIn(0, (state.chapters.size - 1).coerceAtLeast(0)))
+    val scope = rememberCoroutineScope()
+    var jumpJob by remember { mutableStateOf<Job?>(null) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Text(
             text = "目录",
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
         )
-        LazyColumn(modifier = Modifier.fillMaxWidth().height(400.dp)) {
-            itemsIndexed(state.chapters) { index, chapter ->
-                val isCurrent = index == state.chapterIndex
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onSelect(index) }
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                ) {
-                    Text(
-                        text = chapter.title,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = if (isCurrent) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                    )
+        Box(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+            LazyColumn(modifier = Modifier.fillMaxWidth().height(400.dp).padding(end = 36.dp), state = list) {
+                itemsIndexed(state.chapters) { index, chapter ->
+                    val isCurrent = index == state.chapterIndex
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(index) }
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                    ) {
+                        Text(
+                            text = chapter.title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (isCurrent) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                        )
+                    }
+                }
+            }
+            if (state.chapters.size > 1) {
+                val last = state.chapters.lastIndex
+                val visibleIndex = list.firstVisibleItemIndex.coerceAtMost(last)
+                val track = MaterialTheme.colorScheme.outlineVariant
+                val thumb = MaterialTheme.colorScheme.primary
+                fun seek(index: Int) {
+                    jumpJob?.cancel()
+                    jumpJob = scope.launch { list.scrollToItem(index.coerceIn(0, last)) }
+                }
+                Canvas(Modifier.align(Alignment.CenterEnd).width(36.dp).fillMaxHeight()
+                    .semantics {
+                        contentDescription = "目录滚动条"
+                        progressBarRangeInfo = ProgressBarRangeInfo(visibleIndex.toFloat(), 0f..last.toFloat())
+                        setProgress { seek(it.roundToInt()); true }
+                    }.pointerInput(last) {
+                        val inset = 16.dp.toPx()
+                        awaitEachGesture {
+                            var pointer = awaitFirstDown(pass = PointerEventPass.Initial)
+                            do {
+                                val fraction = ((pointer.position.y - inset) / (size.height - 2 * inset).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                seek((fraction * last).roundToInt())
+                                pointer.consume()
+                                if (!pointer.pressed) break
+                                pointer = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == pointer.id } ?: break
+                            } while (true)
+                        }
+                    }) {
+                    val x = size.width / 2f
+                    val inset = 16.dp.toPx()
+                    val y = inset + (size.height - inset * 2) * visibleIndex / last
+                    drawLine(track, Offset(x, inset), Offset(x, size.height - inset), 3.dp.toPx(), StrokeCap.Round)
+                    drawLine(thumb, Offset(x, y - 9.dp.toPx()), Offset(x, y + 9.dp.toPx()), 6.dp.toPx(), StrokeCap.Round)
                 }
             }
         }
         Spacer(Modifier.height(16.dp))
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ReaderSettings(
-    fontSize: Float,
-    darkMode: Boolean,
-    onFontSizeChange: (Float) -> Unit,
-    onDarkModeChange: (Boolean) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-            Text("阅读设置", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("字号", modifier = Modifier.weight(1f))
-                TextButton(onClick = { onFontSizeChange((fontSize - 1).coerceAtLeast(12f)) }) {
-                    Text("A-")
-                }
-                Text("${fontSize.toInt()}sp", modifier = Modifier.width(48.dp))
-                TextButton(onClick = { onFontSizeChange((fontSize + 1).coerceAtMost(28f)) }) {
-                    Text("A+")
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("夜间模式", modifier = Modifier.weight(1f))
-                Switch(checked = darkMode, onCheckedChange = onDarkModeChange)
-            }
-        }
     }
 }
