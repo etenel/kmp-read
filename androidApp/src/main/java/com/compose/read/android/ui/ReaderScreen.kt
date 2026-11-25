@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -78,10 +79,9 @@ fun ReaderScreen(
     }
     LaunchedEffect(actualDark) { onDarkModeChange(actualDark) }
     val palette = settingValues.optJSONObject(if (actualDark) "dark" else "light")
-    val paper = readerColor(palette?.optString("background"), if (actualDark) 0xff202322 else 0xfffaf6ec)
-    val ink = readerColor(palette?.optString("ink"), if (actualDark) 0xffd9d7cf else 0xff242422)
-    val controlsInk = if (actualDark) Color(0xffe3e8e6) else Color(0xff24332f)
-    val controlsPaper = if (actualDark) Color(0xff202725) else Color(0xfff8faf8)
+    val paper = readerColor(palette?.optString("background"), if (actualDark) 0xff202b24 else 0xfff8f4e9)
+    val ink = readerColor(palette?.optString("ink"), if (actualDark) 0xfff2e8d5 else 0xff25322c)
+    val controlsInk = if (paper.luminance() < .26) Color(0xfff2e8d5) else Color(0xff25322c)
     val positionKey = "position_" + book.id
     val fontScale = LocalDensity.current.fontScale
     var targetChapter by rememberSaveable(book.id) { mutableStateOf("") }
@@ -161,20 +161,20 @@ fun ReaderScreen(
                     }
                 }
             }
-            if (!settingsOpen && (controlsVisible || state.errorMessage != null || (!state.isLoading && chapter == null))) {
+            if (controlsVisible || state.errorMessage != null || (!state.isLoading && chapter == null)) {
                 TopAppBar(
-                    modifier = Modifier.align(Alignment.TopCenter),
+                    modifier = Modifier.align(Alignment.TopCenter).height(52.dp),
                     windowInsets = WindowInsets(0, 0, 0, 0),
-                    title = { Text(book.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    navigationIcon = { TextButton(onClick = onBack) { Text("返回", color = controlsInk) } },
+                    title = { Text(book.title, fontFamily = readerHeading, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    navigationIcon = { TextButton(enabled = !settingsOpen, onClick = onBack) { Text("返回", color = controlsInk) } },
                     actions = {
-                        TextButton(enabled = state.chapters.isNotEmpty(), onClick = { showCatalog = true }) { Text("目录", color = controlsInk) }
+                        TextButton(enabled = !settingsOpen && state.chapters.isNotEmpty(), onClick = { showCatalog = true }) { Text("目录", color = controlsInk) }
                         if (book.source == BookSource.ONLINE) {
-                            TextButton(enabled = !state.isLoading, onClick = { showSourceSwitch = true }) { Text("换源", color = controlsInk) }
+                            TextButton(enabled = !settingsOpen && !state.isLoading, onClick = { showSourceSwitch = true }) { Text("换源", color = controlsInk) }
                         }
-                        TextButton(enabled = web != null, onClick = { web?.evaluateJavascript("window.reader?.openSettings()", null) }) { Text("排版", color = controlsInk) }
+                        TextButton(enabled = !settingsOpen && web != null, onClick = { web?.evaluateJavascript("window.reader?.openSettings()", null) }) { Text("排版", color = controlsInk) }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = controlsPaper, titleContentColor = controlsInk),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = paper, titleContentColor = controlsInk),
                 )
             }
         }

@@ -38,6 +38,7 @@ data class BookListRule(
     val coverUrl: String = "",
     val intro: String = "",
     val kind: String = "",
+    val lastChapter: String = "",
 )
 
 @Serializable
@@ -49,6 +50,7 @@ data class BookInfoRule(
     val intro: String = "",
     val tocUrl: String = "",
     val kind: String = "",
+    val lastChapter: String = "",
 )
 
 @Serializable
@@ -80,6 +82,7 @@ data class SourceBook(
     val intro: String = "",
     val tocUrl: String? = null,
     val tags: List<String> = emptyList(),
+    val latestChapter: String = "",
 )
 
 data class SourceChapter(val title: String, val url: String)

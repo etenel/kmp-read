@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'none'; connect-src 'none';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' file:; img-src 'none'; connect-src 'none';">
 <title>正文</title>
 <link rel="stylesheet" href="reader.css">
 </head>
@@ -20,21 +20,45 @@
 <dialog id="settings" aria-labelledby="settings-title">
   <header><h2 id="settings-title">阅读设置</h2><button type="button" class="panel-action" id="done">完成</button></header>
   <div class="panel-content">
-    <section class="settings-group" aria-label="排版">
-      <button class="setting-row" type="button" data-setting="mode">翻页方式<output id="mode"></output></button>
-      <button class="setting-row" type="button" data-setting="family">字体<output id="family"></output></button>
-      <label class="setting-row" for="size">字号 <span><output id="sizeValue" aria-hidden="true"></output><input id="size" type="range" min="12" max="40" step="1"></span></label>
-      <label class="setting-row" for="leading">行距 <span><output id="leadingValue" aria-hidden="true"></output><input id="leading" type="range" min="1.1" max="2.4" step=".1"></span></label>
-      <label class="setting-row" for="spacing">段距 <span><output id="spacingValue" aria-hidden="true"></output><input id="spacing" type="range" min="0" max="36" step="1"></span></label>
-      <label class="setting-row">加粗<input id="bold" type="checkbox"></label>
-      <button class="setting-row" type="button" data-setting="script">简繁转换<output id="script"></output></button>
+    <section class="quick-settings" aria-label="常用排版">
+      <div class="setting-row"><span id="size-label">字号</span>
+        <div class="setting-control stepper" role="group" aria-labelledby="size-label">
+          <button id="size-smaller" type="button" aria-label="减小字号">A−</button>
+          <output id="sizeValue" aria-live="polite"></output>
+          <button id="size-larger" type="button" aria-label="增大字号">A+</button>
+        </div>
+      </div>
+      <div class="setting-row"><span id="leading-label">行距</span>
+        <div id="leading-presets" class="setting-control segments line-spacing" role="group" aria-labelledby="leading-label">
+          <button type="button" data-leading="1.4" aria-label="紧凑行距"><span aria-hidden="true"></span></button>
+          <button type="button" data-leading="1.8" aria-label="舒适行距"><span aria-hidden="true"></span></button>
+          <button type="button" data-leading="2.2" aria-label="宽松行距"><span aria-hidden="true"></span></button>
+        </div>
+      </div>
+      <div class="setting-row color-row">
+        <button id="ink" class="color-caption ink-caption" type="button" data-setting="ink" aria-haspopup="dialog">文字颜色</button>
+        <div id="quick-ink" class="setting-control quick-swatches" role="group" aria-label="文字颜色预设"></div>
+      </div>
+      <div class="setting-row color-row">
+        <button id="background" class="color-caption" type="button" data-setting="background" aria-haspopup="dialog">背景颜色</button>
+        <div id="quick-background" class="setting-control quick-swatches" role="group" aria-label="背景颜色预设"></div>
+      </div>
+      <div class="setting-row turn-modes"><span id="mode-label">翻页方式</span>
+        <div id="mode" class="setting-control segments" role="group" aria-labelledby="mode-label"></div>
+      </div>
     </section>
-    <section class="settings-group" aria-label="外观">
-      <button class="setting-row" type="button" data-setting="appearance">明暗模式<output id="appearance"></output></button>
-      <button class="setting-row" type="button" data-setting="paper">纸张<output id="paper"></output></button>
-      <button class="setting-row" type="button" data-setting="ink"><span class="color-caption">文字颜色</span><output id="ink"></output></button>
-      <button class="setting-row" type="button" data-setting="background"><span class="color-caption">背景颜色</span><output id="background"></output></button>
-    </section>
+    <details class="more-settings">
+      <summary>更多设置</summary>
+      <section class="settings-group" aria-label="更多阅读设置">
+        <button class="setting-row" type="button" data-setting="family">字体<output id="family"></output></button>
+        <label class="setting-row" for="leading">自定义行距 <span><output id="leadingValue" aria-hidden="true"></output><input id="leading" type="range" min="1.1" max="2.4" step=".1"></span></label>
+        <label class="setting-row" for="spacing">段距 <span><output id="spacingValue" aria-hidden="true"></output><input id="spacing" type="range" min="0" max="36" step="1"></span></label>
+        <label class="setting-row">加粗<input id="bold" type="checkbox"></label>
+        <button class="setting-row" type="button" data-setting="script">简繁转换<output id="script"></output></button>
+        <button class="setting-row" type="button" data-setting="appearance">明暗模式<output id="appearance"></output></button>
+        <button class="setting-row" type="button" data-setting="paper">纸张<output id="paper"></output></button>
+      </section>
+    </details>
   </div>
 </dialog>
 <dialog id="setting-detail" aria-labelledby="detail-title">

@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -38,6 +39,7 @@ import android.widget.Toast
 import kotlinx.coroutines.CancellationException
 import com.compose.read.android.ui.TxtScanScreen
 import com.compose.read.android.ui.DiscoveryScreen
+import com.compose.read.android.ui.LaunchScreen
 import com.compose.read.ui.SourceBrowserViewModel
 import androidx.activity.compose.BackHandler
 import com.compose.read.android.ui.BookshelfScreen
@@ -63,7 +65,11 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    ReadApp()
+                    var launching by rememberSaveable { mutableStateOf(savedInstanceState == null) }
+                    Box(Modifier.fillMaxSize()) {
+                        ReadApp(launching = launching)
+                        if (launching) LaunchScreen { launching = false }
+                    }
                 }
             }
         }
@@ -74,7 +80,7 @@ class MainActivity : ComponentActivity() {
  * 应用入口：管理书架 <-> 阅读页的简单状态导航。
  */
 @Composable
-fun ReadApp() {
+fun ReadApp(launching: Boolean = false) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val repository: BookRepository = remember {
@@ -87,11 +93,16 @@ fun ReadApp() {
     val shelf by bookshelfViewModel.uiState.collectAsState()
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     var justOpened by remember { mutableStateOf<Book?>(null) }
-    fun open(book: Book) { justOpened = book; openId = book.id }
+    val appearance = LocalShelfAppearance.current
+    fun open(book: Book) {
+        appearance.markOpened(book.id)
+        justOpened = book
+        openId = book.id
+    }
     val currentBook = justOpened?.takeIf { it.id == openId } ?: shelf.books.firstOrNull { it.id == openId }
     val appDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     var readerDark by remember(openId, appDark) { mutableStateOf(appDark) }
-    val lightSystemBars = if (currentBook == null) !appDark else !readerDark
+    val lightSystemBars = if (launching || currentBook == null) !appDark else !readerDark
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {

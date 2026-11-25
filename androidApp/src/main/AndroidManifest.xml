@@ -2,13 +2,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <application
+        android:icon="@mipmap/ic_reader"
+        android:roundIcon="@mipmap/ic_reader"
+        android:label="kmpRead"
         android:allowBackup="false"
         android:usesCleartextTraffic="true"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
         <activity
             android:name=".MainActivity"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|uiMode"
             android:resizeableActivity="true"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
@@ -18,4 +21,4 @@
             </intent-filter>
         </activity>
     </application>
-</manifest> 
+</manifest>

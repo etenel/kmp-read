@@ -152,10 +152,77 @@ class BookSourceRepositoryTest {
             """.trimIndent())
             val result = repository.searchBooks("https://books.test", "某书").single()
             assertEquals(listOf("Science Fiction", "冒险"), result.tags)
-            repository.addOnlineBook(result)
+            repository.addOnlineBook(repository.getOnlineBookDetails(result))
             online = false
             val restored = OfflineFirstBookRepository(driver, client, dispatcher)
             assertEquals(listOf("Science Fiction", "冒险", "连载"), restored.getBooks().single().tags)
+        } finally {
+            http.close()
+            driver.close()
+        }
+    }
+
+    @Test
+    fun givenListingSummary_whenAddedToShelf_thenDefersDirectoryRequestsUntilReading() = runTest {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        val requests = mutableListOf<String>()
+        val http = HttpClient(MockEngine { request ->
+            requests += request.url.encodedPath
+            respond(when (request.url.encodedPath) {
+                "/book" -> "<h1>某书</h1><a id='toc' href='/toc'>目录</a>"
+                "/toc" -> "<div class='chapters'><a href='/1'>第一章</a></div>"
+                else -> error("Unexpected request ${request.url}")
+            })
+        })
+        try {
+            ReaderDatabase.Schema.create(driver)
+            val repository = OfflineFirstBookRepository(driver, LegadoSourceClient(http), StandardTestDispatcher(testScheduler))
+            repository.importBookSources(sourceJson)
+            val summary = SourceBook("https://books.test", "https://books.test/book", "某书", latestChapter = "新一章")
+            val book = repository.addOnlineBook(summary)
+            assertTrue(requests.isEmpty())
+            assertEquals("新一章", repository.getBooks().single().latestChapterTitle)
+            assertEquals("第一章", repository.getChapters(book.id).single().title)
+            assertEquals(listOf("/book", "/toc"), requests)
+            assertEquals("第一章", repository.getChapters(book.id).single().title)
+            assertEquals(2, requests.size)
+        } finally {
+            http.close()
+            driver.close()
+        }
+    }
+
+    @Test
+    fun givenReadFromDiscovery_whenAddedLater_thenOnlyAppearsOnShelfAfterAddAndKeepsProgress() = runTest {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        var detailRequests = 0
+        val http = HttpClient(MockEngine { request ->
+            check(request.url.encodedPath == "/book")
+            detailRequests++
+            respond("<h1>某书</h1><a class='chapter' href='/chapter'>第一章</a>")
+        })
+        try {
+            ReaderDatabase.Schema.create(driver)
+            val repository = OfflineFirstBookRepository(driver, LegadoSourceClient(http), StandardTestDispatcher(testScheduler))
+            repository.importBookSources("""{
+                "bookSourceUrl":"https://books.test", "bookSourceName":"测试书源",
+                "ruleBookInfo":{"name":"h1@text"},
+                "ruleToc":{"chapterList":".chapter","chapterName":"text","chapterUrl":"href"}
+            }""")
+            val summary = SourceBook("https://books.test", "https://books.test/book", "某书")
+            val details = repository.getOnlineBookDetails(summary)
+            assertTrue(repository.getBooks().isEmpty())
+            val opened = repository.readOnlineBook(details)
+            assertEquals(1, detailRequests)
+            val chapter = repository.getChapters(opened.id).single()
+            repository.saveReadingProgress(opened.id, chapter.id)
+            assertFalse(repository.isOnlineBookOnShelf(summary))
+            assertTrue(repository.getBooks().isEmpty())
+            val added = repository.addOnlineBook(details)
+            assertTrue(repository.isOnlineBookOnShelf(summary))
+            assertEquals(chapter.id, repository.getBooks().single().lastReadChapterId)
+            assertEquals(opened.id, added.id)
+            assertEquals(1, detailRequests)
         } finally {
             http.close()
             driver.close()

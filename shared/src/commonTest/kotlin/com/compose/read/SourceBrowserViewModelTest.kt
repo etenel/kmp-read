@@ -1,11 +1,13 @@
 package com.compose.read
 
 import com.compose.read.data.BookRepository
+import com.compose.read.model.Book
 import com.compose.read.source.BookSourceParser
 import com.compose.read.source.ExploreCategory
 import com.compose.read.source.LegadoBookSource
 import com.compose.read.source.SourceBook
 import com.compose.read.ui.SourceBrowserViewModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -204,6 +206,32 @@ class SourceBrowserViewModelTest {
         advanceUntilIdle()
         assertEquals(null, browser.uiState.value.selectedCategory)
         assertEquals("别的书", browser.uiState.value.searchQuery)
+    }
+
+    @Test
+    fun givenSlowBookDetails_whenTapRead_thenOpensBeforeMetadataArrives() = runTest {
+        val pending = CompletableDeferred<SourceBook>()
+        val summary = SourceBook(source.bookSourceUrl, "${source.bookSourceUrl}/1", "第一本")
+        val reading = Book("book", "第一本", "作者")
+        val repo = object : BookRepository by FakeBookRepository() {
+            override suspend fun getOnlineBookDetails(book: SourceBook) = pending.await()
+            override suspend fun readOnlineBook(book: SourceBook): Book {
+                assertEquals(summary, book)
+                return reading
+            }
+        }
+        val browser = SourceBrowserViewModel(repo, this)
+        browser.openBookDetails(summary)
+        advanceUntilIdle()
+        assertEquals(summary, browser.uiState.value.bookDetails)
+        var opened: Book? = null
+        browser.readSelectedBook { opened = it }
+        advanceUntilIdle()
+        assertEquals(reading, opened)
+        assertFalse(pending.isCompleted)
+        pending.complete(summary.copy(latestChapter = "新一章"))
+        advanceUntilIdle()
+        assertEquals("新一章", browser.uiState.value.bookDetails?.latestChapter)
     }
 
     private class SourceRepository(

@@ -32,6 +32,57 @@ class LegadoSourceClientTest {
     )
 
     @Test
+    fun givenCookieRule_whenExplore_thenUsesOnlyMatchingSiteCookie() = runTest {
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath == "/seed") {
+                respond("seed", headers = headersOf("Set-Cookie", "_csrfToken=a&b; Path=/; Secure"))
+            } else {
+                assertEquals("a&b", request.url.parameters["token"])
+                respond("""<div class="book"><a href="/book">测试小说</a></div>""")
+            }
+        }) { install(io.ktor.client.plugins.cookies.HttpCookies) }
+        val client = LegadoSourceClient(http)
+        client.downloadSources("https://books.test/seed")
+        val books = client.explore(source, "/category?token={{cookie.getKey('https://books.test','_csrfToken')}}")
+        assertEquals("测试小说", books.single().name)
+        assertFailsWith<IllegalArgumentException> {
+            client.explore(source, "/category?token={{cookie.getKey('https://other.test','_csrfToken')}}")
+        }
+    }
+
+    @Test
+    fun givenImportedQidianRules_whenExploreAndRead_thenUsesPublicPages() = runTest {
+        val qidian = source.copy(
+            bookSourceUrl = "https://7xdian.com", bookSourceName = "七点小说",
+            ruleExplore = BookListRule("$.data.records||$.data.list", "$.bName", "$.bAuth", "https://m.qidian.com/book/{{$.bid}}/"),
+            ruleBookInfo = BookInfoRule(coverUrl = "{{baseUrl.match(/book/)}}"),
+            ruleToc = TocRule(chapterList = "<js>wxapp.qidian.com/api/book/categoryV2</js>"),
+            ruleContent = ContentRule(content = "<js>main#c-</js>"),
+        )
+        val category = "https://m.qidian.com/majax/rank/yuepiaolist?gender=male&pageNum={{page}}&_csrfToken={{cookie.getKey('https://qidian.com','_csrfToken')}}"
+        val http = HttpClient(MockEngine { request ->
+            assertEquals("m.qidian.com", request.url.host)
+            respond(when (request.url.encodedPath) {
+                "/rank/yuepiao/" -> """<script id="vite-plugin-ssr_pageContext" type="application/json">{"pageContext":{"pageProps":{"pageData":{"records":[{"bid":123,"bName":"样书","bAuth":"作者"}]}}}}</script>"""
+                "/book/123/" -> """<head><meta property="og:novel:book_name" content="样书"><meta property="og:description" content="官方简介 &amp; 补充"><meta property="og:novel:category" content="科幻"><meta property="og:novel:latest_chapter_name" content="新一章"></head><body><meta property="og:novel:book_name" content="错误书名">"""
+                "/book/123/catalog/" -> """<script id="vite-plugin-ssr_pageContext" type="application/json">{"pageContext":{"pageProps":{"pageData":{"bookId":123,"vs":[{"cs":[{"id":456,"cN":"第一章","sS":1}]}]}}}}</script>"""
+                "/chapter/123/456/" -> """<main id="c-455"><p>前一章</p></main><main class='reader' id='c-456'><p>公开试读正文</p></main><aside>不属于正文</aside>"""
+                else -> error("Unexpected request ${request.url}")
+            })
+        })
+        val client = LegadoSourceClient(http)
+        val summary = client.explore(qidian, category).single()
+        val details = client.bookInfo(qidian, summary)
+        assertEquals("样书", details.name)
+        assertEquals("官方简介 & 补充", details.intro)
+        assertEquals("新一章", details.latestChapter)
+        assertEquals(listOf("科幻"), details.tags)
+        val chapter = client.loadBookWithChapters(qidian, summary).second.single()
+        assertEquals("第一章", chapter.title)
+        assertEquals("公开试读正文", client.content(qidian, chapter.url))
+    }
+
+    @Test
     fun givenWebsite_whenSearchAndRead_thenParsesListTocAndPaginatedContent() = runTest {
         val requested = mutableListOf<String>()
         val http = HttpClient(MockEngine { request ->
@@ -144,6 +195,48 @@ class LegadoSourceClientTest {
             assertEquals("长篇", detail.name)
             assertEquals(listOf("第一章", "第二章"), chapters.map { it.title })
             assertEquals(listOf("/book", "/book?page=2"), requests)
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
+    fun givenRecentDetail_whenOpeningReadingOrRefreshing_thenOnlyOpeningReusesIt() = runTest {
+        var requests = 0
+        val http = HttpClient(MockEngine {
+            requests++
+            respond("<h1>长篇</h1><div class='chapters'><a href='/chapter/$requests'>第${requests}章</a></div>")
+        })
+        try {
+            val client = LegadoSourceClient(http)
+            val book = SourceBook(source.bookSourceUrl, "https://books.test/book", "旧书名")
+            val detail = client.bookInfo(source, book)
+            assertEquals("第1章", client.loadBookWithChapters(source, detail).second.single().title)
+            assertEquals(1, requests)
+            client.bookInfo(source, book)
+            assertEquals("第3章", client.loadBookWithChapters(source, detail, reuseRecentDetail = false).second.single().title)
+            assertEquals(3, requests)
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
+    fun givenPrivateResponse_whenOpeningReading_thenRequestsFreshDirectory() = runTest {
+        var requests = 0
+        val http = HttpClient(MockEngine {
+            requests++
+            respond(
+                "<h1>长篇</h1><div class='chapters'><a href='/chapter/1'>第一章</a></div>",
+                headers = headersOf("Cache-Control", "public, no-store"),
+            )
+        })
+        try {
+            val client = LegadoSourceClient(http)
+            val book = SourceBook(source.bookSourceUrl, "https://books.test/book", "旧书名")
+            val detail = client.bookInfo(source, book)
+            assertEquals("第一章", client.loadBookWithChapters(source, detail).second.single().title)
+            assertEquals(2, requests)
         } finally {
             http.close()
         }

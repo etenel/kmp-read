@@ -66,7 +66,10 @@ interface BookRepository {
 
     suspend fun exploreBooks(sourceUrl: String, url: String, page: Int = 1): List<SourceBook>
 
-    /** 加载详情和目录后加入书架，正文在阅读时按需缓存。 */
+    suspend fun getOnlineBookDetails(book: SourceBook): SourceBook
+    suspend fun isOnlineBookOnShelf(book: SourceBook): Boolean
+    suspend fun readOnlineBook(book: SourceBook): Book
+    /** 保存已有的书籍信息，首次阅读或刷新书架时再加载目录。 */
     suspend fun addOnlineBook(book: SourceBook): Book
 
     /** Verify the new edition and switch the visible shelf entry, retaining both editions' cached text. */

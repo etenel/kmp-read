@@ -28,45 +28,39 @@ class LegadoRuleEngine {
 
     internal fun elements(input: RuleInput, rule: String): List<RuleInput> {
         if (rule.isBlank()) return emptyList()
-        rejectSourceScript(rule)
-        val replacement = Replacement.parse(rule)
+        val replacement = input.rules.replacement(rule)
         if (replacement.selector.isBlank()) return emptyList()
         jsonRoot(input, replacement.selector)?.let { root ->
-            return jsonValues(root, replacement.selector) { value ->
+            return jsonValues(input.rules, root, replacement.selector) { value ->
                 if (value == JsonNull) emptyList() else listOf(value)
             }.mapNotNull { value ->
                 if (replacement.hasPattern) {
-                    replacement.apply(value.sourceJsonText()).takeIf(String::isNotBlank)?.let { input(it, input.baseUrl) }
-                } else RuleInput(input.baseUrl, jsonValue = value, readHtml = value::sourceJsonText)
+                    replacement.apply(value.sourceJsonText()).takeIf(String::isNotBlank)?.let(input::withText)
+                } else RuleInput(input.baseUrl, jsonValue = value, rules = input.rules, readHtml = value::sourceJsonText)
             }
         }
-        checkSupported(replacement.selector)
-        val parsed = input.parsed
-        val nodes = evaluateRule(parsed, replacement.selector.trim(), allowExtraction = false) { matches, _ -> matches }
+        val nodes = evaluateRule(input, replacement.selector.trim(), allowExtraction = false) { matches, _ -> matches }
         return nodes.mapNotNull { node ->
             if (replacement.hasPattern) {
-                replacement.apply(node.outerHtml()).takeIf(String::isNotBlank)?.let { input(it, input.baseUrl) }
-            } else RuleInput(input.baseUrl, root = node, readHtml = node::outerHtml)
+                replacement.apply(node.outerHtml()).takeIf(String::isNotBlank)?.let(input::withText)
+            } else RuleInput(input.baseUrl, root = node, rules = input.rules, readHtml = node::outerHtml)
         }
     }
 
     internal fun texts(input: RuleInput, rule: String, forUrl: Boolean = false): List<String> {
-        rejectSourceScript(rule)
-        val replacement = Replacement.parse(rule)
+        val replacement = input.rules.replacement(rule)
         if (replacement.usesRawInput) return replacement.apply(input.html).lines().filter(String::isNotBlank)
         return values(input, replacement.selector, Output.TEXT, forUrl).map(replacement::apply).filter(String::isNotBlank)
     }
 
     internal fun text(input: RuleInput, rule: String, forUrl: Boolean = false): String {
-        rejectSourceScript(rule)
-        val replacement = Replacement.parse(rule)
+        val replacement = input.rules.replacement(rule)
         if (replacement.usesRawInput) return replacement.apply(input.html)
         return replacement.apply(values(input, replacement.selector, Output.TEXT, forUrl).joinToString("\n"))
     }
 
     internal fun content(input: RuleInput, rule: String): String {
-        rejectSourceScript(rule)
-        val replacement = Replacement.parse(rule)
+        val replacement = input.rules.replacement(rule)
         if (replacement.usesRawInput) {
             return paragraphText(Ksoup.parseBodyFragment(replacement.apply(input.html), input.baseUrl).body())
         }
@@ -77,7 +71,7 @@ class LegadoRuleEngine {
         val rule = selector.trim()
         if (rule.isBlank()) return emptyList()
         jsonRoot(input, rule)?.let { data ->
-            return jsonValues(data, rule, forUrl) { value ->
+            return jsonValues(input.rules, data, rule, forUrl) { value ->
                 if (output == Output.CONTENT && value !is JsonPrimitive) return@jsonValues emptyList()
                 val raw = value.sourceJsonText()
                 val text = if (output == Output.CONTENT && htmlInJson.containsMatchIn(raw)) {
@@ -86,16 +80,13 @@ class LegadoRuleEngine {
                 text.takeIf(String::isNotBlank)?.let(::listOf).orEmpty()
             }
         }
-        checkSupported(rule)
         val root = input.root
         // The common chapter fields are simply "text" and "href". Read them
         // from the matched node without serializing and reparsing the fragment.
         if (root != null && !rule.startsWith("abs:") && (rule in extractionNames || isAttribute(rule))) {
             return extract(listOf(root), rule, output)
         }
-        // More complex selectors still see the same independent fragment and
-        // table wrappers as before, but parse it only once per row.
-        return evaluateRule(input.parsed, rule, allowExtraction = true) { matches, extraction ->
+        return evaluateRule(input, rule, allowExtraction = true) { matches, extraction ->
             extract(matches, extraction ?: "text", output)
         }
     }
@@ -111,27 +102,26 @@ class LegadoRuleEngine {
     }
 
     private fun <T> jsonValues(
+        rules: PageRules,
         root: JsonElement,
         rule: String,
         forUrl: Boolean = false,
         read: (JsonElement) -> List<T>,
     ): List<T> {
-        val normalized = rule.trim().let { if (it.startsWith("@json:", true)) it.drop(6).trim() else it }
-        val withoutPlaceholders = jsonPlaceholder.replace(normalized, "")
-        checkSupported(withoutPlaceholders, allowJson = true)
-        combine(normalized) { branch -> jsonValues(root, branch, forUrl, read) }?.let { return it }
-        require(normalized.isNotBlank()) { "请在 @json: 后填写 JSONPath" }
-
-        val matches = jsonPlaceholder.findAll(normalized).toList()
-        if (matches.isNotEmpty()) {
+        val plan = rules.json(rule)
+        plan.branches?.let { branches ->
+            return combine(branches) { branch -> jsonValues(rules, root, branch, forUrl, read) }
+        }
+        val normalized = plan.path
+        if (plan.placeholders.isNotEmpty()) {
             fun path(match: MatchResult) = match.groupValues[1].ifEmpty { match.groupValues[2] }.trim()
-            matches.singleOrNull()?.takeIf { it.value == normalized }?.let { match ->
-                return flattenJsonSelection(SourceJsonPath.query(root, path(match))).flatMap(read)
+            plan.placeholders.singleOrNull()?.takeIf { it.value == normalized }?.let { match ->
+                return flattenJsonSelection(rules.query(root, path(match))).flatMap(read)
             }
             val text = StringBuilder()
             var cursor = 0
-            for (match in matches) {
-                val value = SourceJsonPath.query(root, path(match)).firstOrNull { it is JsonPrimitive && it != JsonNull }
+            for (match in plan.placeholders) {
+                val value = rules.query(root, path(match)).firstOrNull { it is JsonPrimitive && it != JsonNull }
                     ?.sourceJsonText()?.takeIf(String::isNotBlank) ?: return emptyList()
                 text.append(normalized.substring(cursor, match.range.first))
                 text.append(if (forUrl) encodeSourceValue(value, SourceEncoding.UTF8) else value)
@@ -140,68 +130,114 @@ class LegadoRuleEngine {
             text.append(normalized.substring(cursor))
             return read(JsonPrimitive(text.toString()))
         }
-        return flattenJsonSelection(SourceJsonPath.query(root, normalized)).flatMap(read)
+        return flattenJsonSelection(rules.query(root, normalized)).flatMap(read)
     }
 
-    private fun <T> combine(rule: String, evaluate: (String) -> List<T>): List<T>? {
-        for (operator in listOf("||", "&&", "%%")) {
-            val branches = splitOutside(rule, operator)
-            if (branches.size <= 1) continue
-            val groups = mutableListOf<List<T>>()
-            for (branch in branches) {
-                val values = evaluate(branch)
-                if (values.isNotEmpty()) {
-                    if (operator == "||") return values
-                    groups.add(values)
-                }
+    private fun <T> combine(branches: RuleBranches, evaluate: (String) -> List<T>): List<T> {
+        val groups = mutableListOf<List<T>>()
+        for (branch in branches.rules) {
+            val values = evaluate(branch)
+            if (values.isNotEmpty()) {
+                if (branches.operator == "||") return values
+                groups.add(values)
             }
-            return if (operator == "%%") {
-                // 阅读按第一个非空分组的长度交错合并。
-                groups.firstOrNull()?.indices?.flatMap { index -> groups.mapNotNull { it.getOrNull(index) } }
-                    ?: emptyList()
-            } else groups.flatten()
         }
-        return null
+        return if (branches.operator == "%%") {
+            // 阅读按第一个非空分组的长度交错合并。
+            groups.firstOrNull()?.indices?.flatMap { index -> groups.mapNotNull { it.getOrNull(index) } }
+                ?: emptyList()
+        } else groups.flatten()
     }
 
     private fun <T> evaluateRule(
-        input: ParsedRuleInput, rule: String, allowExtraction: Boolean,
+        input: RuleInput, rule: String, allowExtraction: Boolean,
         read: (List<Element>, String?) -> List<T>,
     ): List<T> {
-        checkSupported(rule)
-        val document = input.document
-        val css = rule.startsWith("@css:", ignoreCase = true)
-        val normalized = when {
-            css -> rule.substring(5).trim()
-            rule.startsWith("@@") -> rule.substring(2).trim()
-            else -> rule
+        val plan = input.rules.html(rule, allowExtraction)
+        plan.branches?.let { branches ->
+            return combine(branches) { branch ->
+                evaluateRule(input, (if (plan.css) "@css:" else "") + branch, allowExtraction, read)
+            }
         }
-        combine(normalized) { branch ->
-            evaluateRule(input, (if (css) "@css:" else "") + branch, allowExtraction, read)
-        }?.let { return it }
-
-        val parts = splitOutside(normalized.trimStart('@', ' '), "@").filter(String::isNotBlank)
-        if (parts.isEmpty()) return emptyList()
-        val extraction = if (!allowExtraction) null else {
-            parts.last().takeIf { parts.size > 1 || it in extractionNames || isAttribute(it) }
-        }
-        val selectors = if (extraction == null) parts else parts.dropLast(1)
-        var nodes: List<Element> = listOf(document)
-        if (css && selectors.isNotEmpty()) {
-            require(selectors.size == 1) { "CSS 规则只能使用末尾的 @属性，请用 CSS 空格或 > 连接选择器" }
-            nodes = document.select(selectors.single()).toList()
+        if (plan.selectors.isEmpty() && plan.extraction == null) return emptyList()
+        val row = input.root?.takeUnless { plan.needsFragmentDocument }
+        if (plan.selectors.isEmpty() && row != null) return read(listOf(row), plan.extraction)
+        val root = row ?: input.parsed.document
+        var nodes: List<Element> = listOf(root)
+        if (plan.css && plan.selectors.isNotEmpty()) {
+            nodes = root.select(plan.selectors.single().selector).toList()
         } else {
-            for (selector in selectors) nodes = nodes.flatMap { select(it, selector.trim()) }
+            for (selector in plan.selectors) nodes = nodes.flatMap { select(it, selector) }
         }
-        if (selectors.isEmpty()) {
-            val body = document.body()
+        if (plan.selectors.isEmpty()) {
+            val body = input.parsed.document.body()
             val children = body.children().toList()
             val singleRoot = children.singleOrNull()?.takeIf { body.textNodes().all { it.isBlank() } }
-            nodes = input.fragmentRoots ?: if (extraction in extractionNames) listOf(singleRoot ?: body)
+            nodes = input.parsed.fragmentRoots ?: if (plan.extraction in extractionNames) listOf(singleRoot ?: body)
             else children.ifEmpty { listOf(body) }
         }
-        return read(nodes, extraction)
+        return read(nodes, plan.extraction)
     }
+
+    internal class PageRules {
+        private val replacements = mutableMapOf<String, Replacement>()
+        private val htmlPlans = mutableMapOf<Pair<String, Boolean>, HtmlPlan>()
+        private val jsonPlans = mutableMapOf<String, JsonPlan>()
+        private val jsonPaths = mutableMapOf<String, (JsonElement) -> List<JsonElement>>()
+
+        fun replacement(rule: String): Replacement = replacements.getOrPut(rule) {
+            rejectSourceScript(rule)
+            Replacement.parse(rule)
+        }
+
+        fun html(rule: String, allowExtraction: Boolean): HtmlPlan = htmlPlans.getOrPut(rule to allowExtraction) {
+            checkSupported(rule)
+            val css = rule.startsWith("@css:", ignoreCase = true)
+            val normalized = when {
+                css -> rule.substring(5).trim()
+                rule.startsWith("@@") -> rule.substring(2).trim()
+                else -> rule
+            }
+            val branches = branches(normalized)
+            if (branches != null) return@getOrPut HtmlPlan(css, branches)
+            val parts = splitOutside(normalized.trimStart('@', ' '), "@").filter(String::isNotBlank)
+            val extraction = parts.lastOrNull()?.takeIf {
+                allowExtraction && (parts.size > 1 || it in extractionNames || isAttribute(it))
+            }
+            val selectors = if (extraction == null) parts else parts.dropLast(1)
+            require(!css || selectors.size <= 1) { "CSS 规则只能使用末尾的 @属性，请用 CSS 空格或 > 连接选择器" }
+            val parsed = selectors.map { if (css) IndexedSelector(it, null, false, false) else IndexedSelector.parse(it) }
+            // Keep fragment semantics for selectors that inspect siblings, positions or the synthetic document.
+            val needsFragment = parsed.any { selector ->
+                val value = selector.selector
+                (css || !legacySelector(value)) &&
+                    (fragmentContext.containsMatchIn(value) || value.count { it == '>' } > 1)
+            }
+            HtmlPlan(css, null, parsed, extraction, needsFragment)
+        }
+
+        fun json(rule: String): JsonPlan = jsonPlans.getOrPut(rule) {
+            val path = rule.trim().let { if (it.startsWith("@json:", true)) it.drop(6).trim() else it }
+            val placeholders = jsonPlaceholder.findAll(path).toList()
+            checkSupported(if (placeholders.isEmpty()) path else jsonPlaceholder.replace(path, ""), allowJson = true)
+            require(path.isNotBlank()) { "请在 @json: 后填写 JSONPath" }
+            JsonPlan(path, placeholders, branches(path))
+        }
+
+        fun query(root: JsonElement, path: String): List<JsonElement> =
+            jsonPaths.getOrPut(path) { SourceJsonPath.compile(path) }(root)
+    }
+
+    internal data class HtmlPlan(
+        val css: Boolean,
+        val branches: RuleBranches?,
+        val selectors: List<IndexedSelector> = emptyList(),
+        val extraction: String? = null,
+        val needsFragmentDocument: Boolean = false,
+    )
+
+    internal data class JsonPlan(val path: String, val placeholders: List<MatchResult>, val branches: RuleBranches?)
+    internal data class RuleBranches(val operator: String, val rules: List<String>)
 
     private fun extract(nodes: List<Element>, terminal: String, output: Output): List<String> {
         if (terminal == "html" || terminal == "all") {
@@ -224,8 +260,7 @@ class LegadoRuleEngine {
         return if (terminal in extractionNames) values else values.distinct()
     }
 
-    private fun select(root: Element, rule: String): List<Element> {
-        val indexed = IndexedSelector.parse(rule)
+    private fun select(root: Element, indexed: IndexedSelector): List<Element> {
         val selector = indexed.selector
         val elements = when {
             selector.isEmpty() || selector == "children" -> root.children().toList()
@@ -246,7 +281,7 @@ class LegadoRuleEngine {
         }
         fun visit(node: Node) {
             when (node) {
-                is TextNode -> text.append(node.getWholeText().replace(Regex("[\\t\\r\\n ]+"), " "))
+                is TextNode -> text.append(node.getWholeText().replace(inlineWhitespace, " "))
                 is Element -> {
                     if (node.normalName() in ignoredContentTags) return
                     if (node.normalName() == "br") {
@@ -265,36 +300,24 @@ class LegadoRuleEngine {
             .filter { it.isNotEmpty() }.joinToString("\n")
     }
 
-    private fun checkSupported(rule: String, allowJson: Boolean = false) {
-        val lower = rule.trim().lowercase()
-        val unsupported = when {
-            lower.contains("@js:") || lower.contains("<js>") || lower.contains("{{") -> "JavaScript"
-            lower.startsWith("@xpath:") || (!allowJson && lower.startsWith("/")) -> "XPath"
-            !allowJson && isExplicitJsonPath(lower) -> "JSONPath"
-            lower.contains("@get:") || lower.contains("@put:") -> "变量"
-            else -> null
-        }
-        require(unsupported == null) { "暂不支持 $unsupported 书源规则，请使用静态 HTML/CSS 或 JSONPath 规则" }
-    }
-
-    private fun isExplicitJsonPath(rule: String): Boolean =
-        rule.startsWith("@json:", true) || rule == "$" || rule.startsWith("$.") || rule.startsWith("$[")
-
-    private fun isAttribute(rule: String): Boolean = rule.startsWith("data-") || rule.startsWith("aria-") || rule in attributes
-
     private enum class Output { TEXT, CONTENT }
 
-    private data class Replacement(val selector: String, val pattern: String?, val value: String, val first: Boolean) {
+    internal data class Replacement(val selector: String, val pattern: String?, val value: String, val first: Boolean) {
         val hasPattern: Boolean get() = !pattern.isNullOrEmpty()
         val usesRawInput: Boolean get() = selector.isBlank() && hasPattern
 
-        fun apply(text: String): String {
-            if (pattern.isNullOrEmpty()) return text
-            val regex = try {
-                Regex(pattern)
-            } catch (error: IllegalArgumentException) {
-                throw IllegalArgumentException("无效的书源正则表达式：$pattern", error)
+        private val compiled: Regex? by lazy(LazyThreadSafetyMode.NONE) {
+            pattern?.takeIf(String::isNotEmpty)?.let {
+                try {
+                    Regex(it)
+                } catch (error: IllegalArgumentException) {
+                    throw IllegalArgumentException("无效的书源正则表达式：$it", error)
+                }
             }
+        }
+
+        fun apply(text: String): String {
+            val regex = compiled ?: return text
             return if (first) {
                 regex.find(text)?.value?.let { regex.replaceFirst(it, value) }.orEmpty()
             } else regex.replace(text, value)
@@ -308,7 +331,7 @@ class LegadoRuleEngine {
         }
     }
 
-    private data class IndexedSelector(val selector: String, val indices: String?, val exclude: Boolean, val ranges: Boolean) {
+    internal data class IndexedSelector(val selector: String, val indices: String?, val exclude: Boolean, val ranges: Boolean) {
         fun apply(elements: List<Element>): List<Element> {
             if (indices == null || elements.isEmpty()) return elements
             val count = elements.size
@@ -359,6 +382,40 @@ class LegadoRuleEngine {
         private val extractionNames = setOf("text", "ownText", "textNodes", "html", "all")
         private val ignoredContentTags = setOf("script", "style", "noscript", "iframe")
 
+        private val inlineWhitespace = Regex("[\\t\\r\\n ]+")
+        private val fragmentContext = Regex("[:+~]|(?:^|[^\\w.-])(?:body|head|html)(?=$|[^\\w-])", RegexOption.IGNORE_CASE)
+        private val legacyPrefixes = listOf("class.", "tag.", "id.", "text.")
+        private val branchOperators = listOf("||", "&&", "%%")
+
+        private fun legacySelector(value: String): Boolean = value.isEmpty() || value == "children" ||
+            legacyPrefixes.any(value::startsWith)
+
+        private fun branches(rule: String): RuleBranches? {
+            for (operator in branchOperators) {
+                if (operator !in rule) continue
+                val parts = splitOutside(rule, operator)
+                if (parts.size > 1) return RuleBranches(operator, parts)
+            }
+            return null
+        }
+
+        private fun checkSupported(rule: String, allowJson: Boolean = false) {
+            val lower = rule.trim().lowercase()
+            val unsupported = when {
+                lower.contains("@js:") || lower.contains("<js>") || lower.contains("{{") -> "JavaScript"
+                lower.startsWith("@xpath:") || (!allowJson && lower.startsWith("/")) -> "XPath"
+                !allowJson && isExplicitJsonPath(lower) -> "JSONPath"
+                lower.contains("@get:") || lower.contains("@put:") -> "变量"
+                else -> null
+            }
+            require(unsupported == null) { "暂不支持 $unsupported 书源规则，请使用静态 HTML/CSS 或 JSONPath 规则" }
+        }
+
+        private fun isExplicitJsonPath(rule: String): Boolean =
+            rule.startsWith("@json:", true) || rule == "$" || rule.startsWith("$.") || rule.startsWith("$[")
+
+        private fun isAttribute(rule: String): Boolean = rule.startsWith("data-") || rule.startsWith("aria-") || rule in attributes
+
         /** CSS 属性值、伪类参数和转义字符内的分隔符不参与规则拆分。 */
         private fun splitOutside(value: String, separator: String): List<String> {
             val result = mutableListOf<String>()
@@ -403,8 +460,11 @@ class LegadoRuleEngine {
 
 /** A page or matched fragment. It lives only for the current source operation. */
 internal class RuleInput(
-    val baseUrl: String, val root: Element? = null, jsonValue: JsonElement? = null, readHtml: () -> String,
+    val baseUrl: String, val root: Element? = null, jsonValue: JsonElement? = null,
+    val rules: LegadoRuleEngine.PageRules = LegadoRuleEngine.PageRules(), readHtml: () -> String,
 ) {
+    fun withText(text: String): RuleInput = RuleInput(baseUrl, rules = rules) { text }
+
     val html: String by lazy(LazyThreadSafetyMode.NONE, readHtml)
     val json: JsonElement? by lazy(LazyThreadSafetyMode.NONE) {
         jsonValue ?: if (root == null) {

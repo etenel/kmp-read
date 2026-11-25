@@ -47,9 +47,29 @@ class OfflineFirstBookRepository(
     }
 
     override suspend fun getChapters(bookId: String): List<Chapter> = withContext(ioDispatcher) {
+        val cached = localDirectory(bookId)
+        if (cached.isNotEmpty()) return@withContext cached
+        val book = queries.selectBookById(bookId).executeAsOneOrNull()?.toModel() ?: return@withContext cached
+        val entry = book.toSourceBook() ?: return@withContext cached
+        val (details, chapters) = sourceClient.loadBookWithChapters(requireSource(entry.sourceUrl), entry)
+        queries.transactionWithResult {
+            val current = queries.selectBookById(bookId).executeAsOneOrNull()
+                ?: return@transactionWithResult emptyList()
+            if (queries.countChaptersForBook(bookId).executeAsOne() == 0L) {
+                writeOnlineBook(details, chapters, addToShelf = current.is_on_shelf == 1L)
+            }
+            localDirectory(bookId)
+        }
+    }
+
+    private fun localDirectory(bookId: String): List<Chapter> =
         queries.selectChapterDirectory(bookId) { id, owner, index, title, url ->
             Chapter(id = id, bookId = owner, index = index.toInt(), title = title, content = "", url = url)
         }.executeAsList()
+
+    private fun Book.toSourceBook(): SourceBook? {
+        if (source != BookSource.ONLINE || sourceUrl == null || bookUrl == null) return null
+        return SourceBook(sourceUrl, bookUrl, title, author, coverUrl, description, tocUrl, tags, latestChapterTitle.orEmpty())
     }
 
     override suspend fun getChapter(chapterId: String): Chapter? = withContext(ioDispatcher) {
@@ -151,16 +171,38 @@ class OfflineFirstBookRepository(
         sourceClient.explore(requireSource(sourceUrl), url, page)
     }
 
-    override suspend fun addOnlineBook(book: SourceBook): Book = withContext(ioDispatcher) {
-        val source = requireSource(book.sourceUrl)
-        val (details, chapters) = sourceClient.loadBookWithChapters(source, book)
-        queries.transactionWithResult { writeOnlineBook(details, chapters) }
+    override suspend fun getOnlineBookDetails(book: SourceBook): SourceBook = withContext(ioDispatcher) {
+        sourceClient.bookInfo(requireSource(book.sourceUrl), book)
+    }
+
+    override suspend fun isOnlineBookOnShelf(book: SourceBook): Boolean = withContext(ioDispatcher) {
+        queries.selectBookById(onlineBookId(book.sourceUrl, book.bookUrl)).executeAsOneOrNull()?.is_on_shelf == 1L
+    }
+
+    override suspend fun addOnlineBook(book: SourceBook): Book = saveOnlineBook(book, addToShelf = true)
+
+    override suspend fun readOnlineBook(book: SourceBook): Book = saveOnlineBook(book, addToShelf = false)
+
+    private suspend fun saveOnlineBook(book: SourceBook, addToShelf: Boolean): Book = withContext(ioDispatcher) {
+        val id = onlineBookId(book.sourceUrl, book.bookUrl)
+        queries.transactionWithResult {
+            val existing = queries.selectBookById(id).executeAsOneOrNull()
+            if (existing == null) {
+                requireSource(book.sourceUrl)
+                writeOnlineMetadata(book, addToShelf)
+            } else if (addToShelf && existing.is_on_shelf != 1L) {
+                queries.showShelfEdition(id)
+            }
+            queries.selectBookById(id).executeAsOne().toModel()
+        }
     }
 
     override suspend fun switchBookSource(current: Book, chapter: Chapter?, replacement: SourceBook): Book = withContext(ioDispatcher) {
         require(current.source == BookSource.ONLINE && replacement.sourceUrl != current.sourceUrl && current.matches(replacement)) {
             "请选择这本书的其他书源"
         }
+        val originalOnShelf = queries.selectBookById(current.id).executeAsOneOrNull()?.is_on_shelf
+        check(originalOnShelf != null) { "当前书籍已被移除，请重新打开" }
         val source = requireSource(replacement.sourceUrl)
         val (details, directory) = sourceClient.loadBookWithChapters(source, replacement)
         check(current.matches(details)) { "新书源返回的书名或作者不匹配" }
@@ -174,9 +216,9 @@ class OfflineFirstBookRepository(
         val content = cached.ifBlank { sourceClient.content(source, url, chapters.getOrNull(index + 1)?.url) }
         check(content.isNotBlank()) { "新书源的正文为空，请选择其他书源" }
         queries.transactionWithResult {
-            check(queries.selectBookById(current.id).executeAsOneOrNull()?.is_on_shelf == 1L) { "当前书籍已经换源，请重新打开" }
+            check(queries.selectBookById(current.id).executeAsOneOrNull()?.is_on_shelf == originalOnShelf) { "当前书籍已经换源，请重新打开" }
             requireSource(replacement.sourceUrl)
-            val saved = writeOnlineBook(details, chapters)
+            val saved = writeOnlineBook(details, chapters, addToShelf = originalOnShelf == 1L)
             queries.updateChapterContent(content, targetId)
             queries.updateLastReadChapter(targetId, id)
             queries.hideShelfEdition(current.id)
@@ -184,8 +226,14 @@ class OfflineFirstBookRepository(
         }
     }
 
-    private fun writeOnlineBook(details: SourceBook, chapters: List<SourceChapter>): Book {
+    private fun writeOnlineBook(details: SourceBook, chapters: List<SourceChapter>, addToShelf: Boolean = true): Book {
         check(chapters.isNotEmpty()) { "目录解析为空，请检查书源目录规则" }
+        val id = writeOnlineMetadata(details, addToShelf)
+        replaceDirectory(id, chapters)
+        return queries.selectBookById(id).executeAsOne().toModel()
+    }
+
+    private fun writeOnlineMetadata(details: SourceBook, addToShelf: Boolean): String {
         val id = onlineBookId(details.sourceUrl, details.bookUrl)
         val previous = queries.selectBookById(id).executeAsOneOrNull()
         queries.insertOnlineBook(
@@ -193,23 +241,22 @@ class OfflineFirstBookRepository(
             previous?.last_read_chapter_id, details.sourceUrl, details.bookUrl, details.tocUrl,
             Json.encodeToString(details.tags),
         )
-        replaceDirectory(id, chapters)
-        return queries.selectBookById(id).executeAsOne().toModel()
+        if (!addToShelf && previous?.is_on_shelf != 1L) queries.hideShelfEdition(id)
+        queries.updateLatestChapter(details.latestChapter.takeIf(String::isNotBlank) ?: previous?.latest_chapter_title, id)
+        return id
     }
 
     override suspend fun refresh(): Boolean = withContext(ioDispatcher) {
         var success = true
         queries.selectAllBooks().executeAsList().map { it.toModel() }.filter { it.source == BookSource.ONLINE }.forEach { book ->
             try {
-                val source = requireSource(requireNotNull(book.sourceUrl) { "此书没有关联书源，请重新添加" })
-                val bookUrl = requireNotNull(book.bookUrl) { "此书没有网站地址，请重新添加" }
-                val chapters = sourceClient.chapters(
-                    source,
-                    SourceBook(source.bookSourceUrl, bookUrl, book.title, book.author, book.coverUrl, book.description, book.tocUrl),
-                )
+                val entry = requireNotNull(book.toSourceBook()) { "此书没有关联书源或网站地址，请重新添加" }
+                val source = requireSource(entry.sourceUrl)
+                val (details, chapters) = sourceClient.loadBookWithChapters(source, entry, reuseRecentDetail = false)
                 check(chapters.isNotEmpty()) { "目录解析为空，请检查书源目录规则" }
                 queries.transaction {
                     if (queries.selectBookById(book.id).executeAsOneOrNull()?.is_on_shelf == 1L) {
+                        if (entry.tocUrl == null) writeOnlineMetadata(details, addToShelf = true)
                         replaceDirectory(book.id, chapters)
                     }
                 }

@@ -28,7 +28,7 @@ internal fun SelectShelfBooks.toModel(): Book = BookRow(
     id, title, author, cover_url, description, last_read_chapter_id, source,
     source_url, book_url, toc_url, tags_json, latest_chapter_title, is_on_shelf,
 ).toModel().copy(
-    latestChapterTitle = shelf_latest_title,
+    latestChapterTitle = shelf_latest_title.takeIf(String::isNotBlank),
     readingChapterTitle = reading_title,
     readingChapterIndex = reading_index?.toInt() ?: -1,
     chapterCount = chapter_count.toInt(),

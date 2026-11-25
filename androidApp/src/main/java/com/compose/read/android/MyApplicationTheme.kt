@@ -1,6 +1,8 @@
 package com.compose.read.android
 
+import android.app.UiModeManager
 import android.content.SharedPreferences
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,18 +22,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.compose.read.android.ui.LocalReaderArtwork
+import com.compose.read.android.ui.ReaderArtwork
 import kotlin.math.max
 import kotlin.math.min
 
 internal enum class ColorMode(val title: String) { SYSTEM("跟随系统"), LIGHT("浅色"), DARK("深色") }
+internal const val DEFAULT_ACCENT = 0x376756
 
 @Stable
 internal class ShelfAppearance(private val preferences: SharedPreferences) {
     var mode by mutableStateOf(ColorMode.entries.find { it.name == preferences.getString("mode", "") } ?: ColorMode.SYSTEM)
         private set
-    var accent by mutableIntStateOf(preferences.getInt("accent", 0x28748D))
+    var accent by mutableIntStateOf(preferences.getInt("accent", DEFAULT_ACCENT))
         private set
     var grid by mutableStateOf(preferences.getBoolean("grid", true))
+        private set
+    var recentBookId by mutableStateOf(preferences.getString("recent_book", null))
         private set
 
     fun changeMode(value: ColorMode) {
@@ -44,9 +51,14 @@ internal class ShelfAppearance(private val preferences: SharedPreferences) {
         preferences.edit().putInt("accent", rgb).apply()
     }
 
-    fun toggleLayout() {
-        grid = !grid
+    fun changeLayout(value: Boolean) {
+        grid = value
         preferences.edit().putBoolean("grid", grid).apply()
+    }
+
+    fun markOpened(bookId: String) {
+        recentBookId = bookId
+        preferences.edit().putString("recent_book", bookId).apply()
     }
 }
 internal val LocalShelfAppearance = staticCompositionLocalOf<ShelfAppearance> { error("Missing shelf settings") }
@@ -63,14 +75,28 @@ private fun contrast(a: Color, b: Color): Float {
 fun MyApplicationTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val settings = remember { ShelfAppearance(context.getSharedPreferences("library_appearance", 0)) }
-    val dark = when (settings.mode) {
+    val artwork = remember(context) { ReaderArtwork(context) }
+    val mode = settings.mode
+    LaunchedEffect(context, mode) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val uiMode = context.getSystemService(UiModeManager::class.java)
+            uiMode.setApplicationNightMode(when (mode) {
+                ColorMode.SYSTEM -> UiModeManager.MODE_NIGHT_AUTO
+                ColorMode.LIGHT -> UiModeManager.MODE_NIGHT_NO
+                ColorMode.DARK -> UiModeManager.MODE_NIGHT_YES
+            })
+        }
+    }
+    val dark = when (mode) {
         ColorMode.SYSTEM -> isSystemInDarkTheme()
         ColorMode.LIGHT -> false
         ColorMode.DARK -> true
     }
     val scheme = remember(dark, settings.accent) {
-        val paper = if (dark) Color(0xff15191b) else Color(0xfffafaf8)
-        val ink = if (dark) Color(0xffeef1ef) else Color(0xff202729)
+        val paper = if (dark) Color(0xff202b24) else Color(0xfff8f4e9)
+        val ink = if (dark) Color(0xfff2e8d5) else Color(0xff25322c)
+        val panel = if (dark) Color(0xff2c3a30) else Color(0xffefe5d6)
+        val rule = if (dark) Color(0xff526054) else Color(0xffd8cab6)
         val seed = colorFromRgb(settings.accent)
         var accent = seed
         while (contrast(accent, paper) < 4.6f) accent = lerp(accent, ink, 0.14f)
@@ -80,12 +106,13 @@ fun MyApplicationTheme(content: @Composable () -> Unit) {
         base.copy(
             primary = accent, onPrimary = onAccent, secondary = accent, onSecondary = onAccent,
             primaryContainer = muted, onPrimaryContainer = ink, secondaryContainer = muted, onSecondaryContainer = ink,
-            tertiary = accent, background = paper, onBackground = ink, surface = paper, onSurface = ink,
-            surfaceVariant = lerp(paper, ink, .07f), onSurfaceVariant = lerp(ink, paper, .24f),
-            outline = lerp(ink, paper, .46f), outlineVariant = lerp(paper, ink, .16f),
+            tertiary = if (dark) Color(0xffd6b591) else Color(0xff875436),
+            background = paper, onBackground = ink, surface = paper, onSurface = ink,
+            surfaceVariant = panel, onSurfaceVariant = lerp(ink, paper, .20f),
+            outline = lerp(ink, paper, .43f), outlineVariant = rule,
         )
     }
-    CompositionLocalProvider(LocalShelfAppearance provides settings) {
+    CompositionLocalProvider(LocalShelfAppearance provides settings, LocalReaderArtwork provides artwork) {
         MaterialTheme(colorScheme = scheme, content = content)
     }
 }
@@ -108,7 +135,7 @@ internal fun ShelfThemeDialog(onClose: () -> Unit) {
                 }
                 Text("主题色")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("海青" to 0x28748D, "松绿" to 0x427864, "陶红" to 0xAD5541, "藤紫" to 0x78618E).forEach { (name, rgb) ->
+                    listOf("墨绿" to DEFAULT_ACCENT, "海青" to 0x28748D, "陶红" to 0xAD5541, "藤紫" to 0x78618E).forEach { (name, rgb) ->
                         Surface(
                             onClick = { settings.changeAccent(rgb) },
                             modifier = Modifier.size(44.dp).semantics { contentDescription = name },

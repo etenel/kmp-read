@@ -74,6 +74,9 @@ class FakeBookRepository(
     override suspend fun getExploreCategories(sourceUrl: String): List<ExploreCategory> = emptyList()
     override suspend fun searchBooks(sourceUrl: String, key: String, page: Int): List<SourceBook> = emptyList()
     override suspend fun exploreBooks(sourceUrl: String, url: String, page: Int): List<SourceBook> = emptyList()
+    override suspend fun getOnlineBookDetails(book: SourceBook): SourceBook = book
+    override suspend fun isOnlineBookOnShelf(book: SourceBook): Boolean = false
+    override suspend fun readOnlineBook(book: SourceBook): Book = error("Not used in this fake")
     override suspend fun addOnlineBook(book: SourceBook): Book = error("Not used in this fake")
     override suspend fun switchBookSource(current: Book, chapter: Chapter?, replacement: SourceBook): Book = error("Not used in this fake")
 

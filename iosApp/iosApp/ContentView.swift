@@ -2,6 +2,8 @@ import SwiftUI
 import shared
 import UniformTypeIdentifiers
 import WebKit
+import UIKit
+import CoreText
 
 // MARK: - 应用状态模型
 //
@@ -56,7 +58,7 @@ final class AppModel: ObservableObject {
         store.onSourceStateChanged = { [weak self] state in
             DispatchQueue.main.async { self?.sourceState = state }
         }
-        store.onBookAdded = { [weak self] book in
+        store.onBookOpened = { [weak self] book in
             DispatchQueue.main.async {
                 if self?.showDiscovery == true { self?.openBook(book) }
             }
@@ -81,6 +83,7 @@ final class AppModel: ObservableObject {
     }
 
     func openBook(_ book: Book) {
+        UserDefaults.standard.set(book.id, forKey: "libraryRecentBook")
         store.closeSourceSwitch()
         selectedBook = book
         reading = store.openReader(book: book)
@@ -120,14 +123,24 @@ final class AppModel: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var model = AppModel()
+    @State private var launching = true
     @AppStorage("libraryAppearance") private var appearance = "system"
-    @AppStorage("libraryAccent") private var accent = 0x28748D
+    @AppStorage("libraryAccent") private var accent = defaultShelfAccent
     @Environment(\.colorScheme) private var systemScheme
 
     var body: some View {
         let scheme: ColorScheme? = appearance == "dark" ? .dark : (appearance == "light" ? .light : nil)
-        let color = shelfTint(accent, dark: (scheme ?? systemScheme) == .dark)
-        BookshelfView(model: model)
+        let paper = PaperStyle(dark: (scheme ?? systemScheme) == .dark)
+        let color = shelfTint(accent, dark: paper.dark)
+        ZStack {
+            BookshelfView(model: model).accessibilityHidden(launching).allowsHitTesting(!launching)
+            if launching {
+                ReaderLaunchView(paper: paper.canvas, ink: paper.ink,
+                                 accent: paper.dark && accent == defaultShelfAccent ? paper.warmInk : color, dark: paper.dark) {
+                    launching = false
+                }.zIndex(1)
+            }
+        }
             .fullScreenCover(isPresented: Binding(
                 get: { model.selectedBook != nil },
                 set: { if !$0 && model.selectedBook != nil { model.closeBook() } }
@@ -158,91 +171,91 @@ private func shelfTint(_ rgb: Int, dark: Bool) -> Color {
     return Color(red: red, green: green, blue: blue)
 }
 
+private struct PaperStyle {
+    let dark: Bool
+    var canvas: Color { rawShelfColor(dark ? 0x202B24 : 0xF8F4E9) }
+    var ink: Color { rawShelfColor(dark ? 0xF2E8D5 : 0x25322C) }
+    var muted: Color { rawShelfColor(dark ? 0xD1C7B5 : 0x545A50) }
+    var panel: Color { rawShelfColor(dark ? 0x2C3A30 : 0xEFE5D6) }
+    var rule: Color { rawShelfColor(dark ? 0x526054 : 0xD8CAB6) }
+    var warmInk: Color { rawShelfColor(dark ? 0xD6B591 : 0x875436) }
+}
+
 struct BookshelfView: View {
     @ObservedObject var model: AppModel
     @AppStorage("libraryGrid") private var grid = true
+    @AppStorage("libraryRecentBook") private var recentBookId = ""
+    @Environment(\.colorScheme) private var scheme
     @State private var showTheme = false
+
+    private var paper: PaperStyle { PaperStyle(dark: scheme == .dark) }
+    private var recent: Book? {
+        model.books.first { $0.id == recentBookId } ?? model.books.first { $0.lastReadChapterId != nil }
+    }
 
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text("全部书籍 · \(model.books.count)").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                HStack(spacing: 18) {
+                    Text("书架").font(ReaderArtwork.heading(.largeTitle, size: 34).weight(.bold)).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button { grid.toggle() } label: {
-                        Label(grid ? "列表视图" : "网格视图", systemImage: grid ? "list.bullet" : "square.grid.2x2")
-                            .font(.subheadline)
-                    }
-                }
-                .padding(.horizontal, 20).padding(.vertical, 10)
-                Divider()
-                if let error = model.errorMessage {
-                    HStack {
-                        Text(error).font(.footnote).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("重试") { model.refresh() }
-                    }.padding(.horizontal)
-                }
-                GeometryReader { viewport in
-                    ScrollView {
-                        if model.books.isEmpty {
-                            VStack(spacing: 14) {
-                                if model.isLoading { ProgressView("正在读取书架…") }
-                                else {
-                                    Text("还没有藏书").font(.title2.weight(.semibold))
-                                    Button("去发现找书") { model.showDiscovery = true }.buttonStyle(.borderedProminent)
-                                    Button("导入本地书籍") { model.showFileImporter = true }
-                                    Button("扫描文件夹") { model.showTxtScan = true }
-                                }
-                            }.frame(maxWidth: .infinity, minHeight: viewport.size.height)
-                        } else {
-                        LazyVGrid(columns: grid ? [GridItem(.adaptive(minimum: 94, maximum: 164), spacing: 16)] : [GridItem(.flexible())],
-                                  alignment: .leading, spacing: grid ? 22 : 14) {
-                            ForEach(model.books, id: \.id) { book in
-                                Button { model.openBook(book) } label: {
-                                    if grid {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            ShelfCover(book: book).aspectRatio(0.72, contentMode: .fit)
-                                            shelfTitle(book)
-                                            shelfByline(book)
-                                            shelfActivity(book, compact: true)
-                                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                                    } else {
-                                        HStack(spacing: 15) {
-                                            ShelfCover(book: book).frame(width: 62, height: 86)
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                shelfTitle(book)
-                                                shelfByline(book)
-                                                shelfActivity(book, compact: false)
-                                                if !book.description.isEmpty {
-                                                    Text(book.description).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                                                }
-                                            }
-                                            Spacer()
-                                        }.contentShape(Rectangle())
-                                    }
-                                }.buttonStyle(.plain)
-                            }
-                        }.padding(20)
-                        }
-                    }
-                    .refreshable { await model.refreshAndWait() }
-                }
-            }
-            .navigationTitle("书架")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) { Button("发现") { model.showDiscovery = true } }
-                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("发现") { model.showDiscovery = true }
                     Menu {
                         Button("添加本地书") { model.showFileImporter = true }
                         Button("扫描文件夹") { model.showTxtScan = true }
                         Button("主题与外观") { showTheme = true }
                         Button("刷新目录") { model.refresh() }.disabled(model.isLoading)
-                    } label: { Label("管理", systemImage: "ellipsis.circle") }
+                    } label: { Text("管理").frame(minHeight: 44) }
+                }
+                .font(.subheadline.weight(.medium)).foregroundStyle(paper.ink).padding(.horizontal, 20).padding(.vertical, 6)
+                GeometryReader { viewport in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if let error = model.errorMessage {
+                                HStack {
+                                    Text(error).font(.footnote).foregroundStyle(paper.muted)
+                                    Spacer()
+                                    Button("重试") { model.refresh() }
+                                }
+                            }
+                            if let recent { resumeCard(recent) }
+                            HStack {
+                                Text("全部书籍").font(ReaderArtwork.heading(.title2, size: 22).weight(.bold)).accessibilityAddTraits(.isHeader)
+                                Spacer()
+                                layoutButton("网格视图", icon: "square.grid.2x2", active: grid) { grid = true }
+                                layoutButton("列表视图", icon: "list.bullet", active: !grid) { grid = false }
+                            }
+                            if model.books.isEmpty {
+                                VStack(spacing: 14) {
+                                    if model.isLoading { ProgressView("正在读取书架…") }
+                                    else {
+                                        Text("还没有藏书").font(ReaderArtwork.heading(.title2, size: 22).weight(.semibold))
+                                        Button("去发现找书") { model.showDiscovery = true }.buttonStyle(.borderedProminent)
+                                        Button("导入本地书籍") { model.showFileImporter = true }
+                                        Button("扫描文件夹") { model.showTxtScan = true }
+                                    }
+                                }.frame(maxWidth: .infinity, minHeight: max(150, viewport.size.height - 130))
+                            } else {
+                                let columns = grid
+                                    ? (viewport.size.width < 540 ? Array(repeating: GridItem(.flexible(), spacing: 18), count: 2)
+                                        : [GridItem(.adaptive(minimum: 150, maximum: 210), spacing: 18)])
+                                    : [GridItem(.flexible())]
+                                LazyVGrid(columns: columns, alignment: .leading, spacing: grid ? 20 : 12) {
+                                    ForEach(model.books, id: \.id) { book in bookRow(book) }
+                                }
+                            }
+                        }.padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 24)
+                    }
+                    .refreshable { await model.refreshAndWait() }
                 }
             }
+            .foregroundStyle(paper.ink)
+            .background(paper.canvas.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: $model.showDiscovery) { DiscoveryView(model: model) }
-            .navigationDestination(isPresented: $model.showTxtScan) { TxtScanView(model: model) }
+            .navigationDestination(isPresented: $model.showTxtScan) {
+                TxtScanView(model: model).toolbar(.visible, for: .navigationBar)
+            }
             .sheet(isPresented: $showTheme) { LibraryAppearanceView() }
             .fileImporter(isPresented: $model.showFileImporter, allowedContentTypes: model.showTxtScan ? [.folder] : [.plainText]) { result in
                 switch result {
@@ -256,8 +269,77 @@ struct BookshelfView: View {
         }
     }
 
+    private func resumeCard(_ book: Book) -> some View {
+        let progress = book.chapterCount > 0
+            ? min(1, max(0, Double(book.readingChapterIndex + 1) / Double(book.chapterCount))) : 0
+        return HStack(spacing: 14) {
+            ShelfCover(title: book.title, url: book.coverUrl).frame(width: 76, height: 108)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(book.title).font(ReaderArtwork.heading(.title3, size: 20).weight(.bold)).lineLimit(2)
+                if let latest = book.latestChapterTitle {
+                    Text("最新 · \(latest)").font(.footnote).foregroundStyle(paper.muted).lineLimit(1)
+                }
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        GeometryReader { bar in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(paper.rule)
+                                Capsule().fill(Color.accentColor).frame(width: bar.size.width * progress)
+                            }
+                        }.frame(height: 4).accessibilityHidden(true)
+                        Text(book.readingProgress).font(.caption2).foregroundStyle(paper.muted).lineLimit(2)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Button { model.openBook(book) } label: {
+                        Text("继续阅读").font(.footnote.weight(.semibold)).lineLimit(1)
+                            .padding(.horizontal, 9).frame(minHeight: 44)
+                            .foregroundStyle(paper.dark ? paper.canvas : .white)
+                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 10))
+                    }.buttonStyle(.plain)
+                }
+            }
+        }.padding(12).background(paper.panel, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func layoutButton(_ label: String, icon: String, active: Bool, onTap: @escaping () -> Void) -> some View {
+        Button(action: onTap) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .medium)).frame(width: 44, height: 44)
+                .foregroundStyle(active ? (paper.dark ? paper.canvas : .white) : paper.ink)
+                .background(active ? Color.accentColor : paper.canvas, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(active ? .clear : paper.rule))
+        }.buttonStyle(.plain).accessibilityLabel(label).accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func bookRow(_ book: Book) -> some View {
+        Button { model.openBook(book) } label: {
+            if grid {
+                VStack(alignment: .leading, spacing: 4) {
+                    ShelfCover(title: book.title, url: book.coverUrl).aspectRatio(0.82, contentMode: .fit)
+                    shelfTitle(book).padding(.top, 2)
+                    shelfActivity(book, compact: true)
+                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            } else {
+                VStack(spacing: 10) {
+                    HStack(spacing: 14) {
+                        ShelfCover(title: book.title, url: book.coverUrl).frame(width: 64, height: 89)
+                        VStack(alignment: .leading, spacing: 4) {
+                            shelfTitle(book)
+                            shelfByline(book)
+                            shelfActivity(book, compact: false)
+                            if !book.description.isEmpty {
+                                Text(book.description).font(.footnote).foregroundStyle(paper.muted).lineLimit(2)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }.contentShape(Rectangle())
+                    Rectangle().fill(paper.rule).frame(height: 1)
+                }
+            }
+        }.buttonStyle(.plain)
+    }
+
     private func shelfTitle(_ book: Book) -> some View {
-        Text(book.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+        Text(book.title).font(ReaderArtwork.heading(.headline, size: 17).weight(.semibold)).lineLimit(2)
     }
 
     private func shelfActivity(_ book: Book, compact: Bool) -> some View {
@@ -266,13 +348,13 @@ struct BookshelfView: View {
             Text(chapter.map { "\(book.readingProgress) · \($0)" } ?? book.readingProgress)
                 .font(.caption.weight(.medium)).foregroundStyle(.tint).lineLimit(1)
             Text("最新 · \(book.latestChapterTitle ?? "暂无章节")")
-                .font(.caption).foregroundStyle(.secondary).lineLimit(compact ? 2 : 1)
+                .font(.caption).foregroundStyle(paper.muted).lineLimit(compact ? 2 : 1)
         }
     }
 
     @ViewBuilder private func shelfByline(_ book: Book) -> some View {
         if !book.author.isEmpty || book.source == .local {
-            Text(book.author.isEmpty ? "本地 TXT" : book.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(book.author.isEmpty ? "本地 TXT" : book.author).font(.caption).foregroundStyle(paper.muted).lineLimit(1)
         }
         if !book.tags.isEmpty {
             Text(book.tags.joined(separator: " · ")).font(.caption2).foregroundStyle(.tint).lineLimit(2)
@@ -280,33 +362,71 @@ struct BookshelfView: View {
     }
 }
 
-private struct ShelfCover: View {
-    let book: Book
-    private let cloth = [0x425D69, 0x6B4F50, 0x697455, 0x5A596F, 0x876C48]
+private enum ReaderArtwork {
+    static let covers = tiles("cover-atlas", extension: "jpg", rows: 2, inset: 2)
+    static let plants = tiles("source-botany", extension: "png", rows: 1, inset: 0)
 
-    var body: some View {
-        GeometryReader { proxy in
-            let index = book.title.utf8.reduce(0) { ($0 + Int($1)) % cloth.count }
-            ZStack(alignment: .leading) {
-                rawShelfColor(cloth[index])
-                Text(book.title).font(.system(.headline, design: .serif)).foregroundStyle(.white)
-                    .padding(9).lineLimit(3)
-                if let cover = book.coverUrl, let url = URL(string: cover) {
-                    AsyncImage(url: url) { image in image.resizable().scaledToFill() } placeholder: { Color.clear }
-                        .frame(width: proxy.size.width, height: proxy.size.height).clipped()
-                }
-                Color.black.opacity(0.15).frame(width: 4)
-            }
-        }.clipShape(RoundedRectangle(cornerRadius: 5)).accessibilityHidden(true)
+    private static let songFont: String? = {
+        guard let file = Bundle.main.url(forResource: "reader-song", withExtension: "otf", subdirectory: "reader/fonts")
+            else { return nil }
+        CTFontManagerRegisterFontsForURL(file as CFURL, .process, nil)
+        let name = "NotoSerifCJKsc-Regular"
+        return UIFont(name: name, size: 18) == nil ? nil : name
+    }()
+
+    static func heading(_ style: Font.TextStyle, size: CGFloat) -> Font {
+        if let name = songFont { return .custom(name, size: size, relativeTo: style) }
+        return .system(style, design: .serif)
+    }
+
+    private static func tiles(_ name: String, extension fileExtension: String, rows: Int, inset: Int) -> [UIImage] {
+        guard let file = Bundle.main.url(forResource: name, withExtension: fileExtension, subdirectory: "reader/art"),
+              let image = UIImage(contentsOfFile: file.path)?.cgImage else { return [] }
+        let width = image.width / 2
+        let height = image.height / rows
+        return (0..<(2 * rows)).compactMap { index in
+            let rect = CGRect(x: index % 2 * width + inset, y: index / 2 * height + inset,
+                              width: width - 2 * inset, height: height - 2 * inset)
+            return image.cropping(to: rect).map { UIImage(cgImage: $0) }
+        }
     }
 }
 
+private struct ShelfCover: View {
+    let title: String
+    let url: String?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let hash = title.utf16.reduce(UInt32(0)) { ($0 &* 31) &+ UInt32($1) }
+            let index = Int((hash >> 5) & 3)
+            ZStack(alignment: .top) {
+                rawShelfColor(0x3E5146)
+                if ReaderArtwork.covers.indices.contains(index) {
+                    Image(uiImage: ReaderArtwork.covers[index]).resizable().scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                }
+                Color.black.opacity(0.24)
+                Text(title).font(ReaderArtwork.heading(.headline, size: 17)).foregroundStyle(rawShelfColor(0xFFF1DC))
+                    .multilineTextAlignment(.center).padding(9).lineLimit(3)
+                if let url, let address = URL(string: url) {
+                    AsyncImage(url: address) { image in image.resizable().scaledToFill() } placeholder: { Color.clear }
+                        .frame(width: proxy.size.width, height: proxy.size.height).clipped()
+                }
+            }
+        }.clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
+    }
+}
+
+private let defaultShelfAccent = 0x376756
+
 private struct LibraryAppearanceView: View {
     @AppStorage("libraryAppearance") private var appearance = "system"
-    @AppStorage("libraryAccent") private var accent = 0x28748D
+    @AppStorage("libraryAccent") private var accent = defaultShelfAccent
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
-    private let presets = [("海青", 0x28748D), ("松绿", 0x427864), ("陶红", 0xAD5541), ("藤紫", 0x78618E)]
+    private let presets = [("墨绿", defaultShelfAccent), ("海青", 0x28748D), ("陶红", 0xAD5541), ("藤紫", 0x78618E)]
 
     var body: some View {
         NavigationStack {
@@ -442,8 +562,8 @@ struct ReaderView: View {
     }
 
     var body: some View {
-        let paper = color("background", fallback: dark ? 0x202322 : 0xfaf6ec)
-        let ink = color("ink", fallback: dark ? 0xd9d7cf : 0x242422)
+        let paper = color("background", fallback: dark ? 0x202B24 : 0xF8F4E9)
+        let ink = color("ink", fallback: dark ? 0xF2E8D5 : 0x25322C)
         ZStack(alignment: .top) {
             if model.chapterLoading {
                 ProgressView("加载正文…").frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -459,11 +579,11 @@ struct ReaderView: View {
             } else {
                 ProgressView().frame(maxWidth:.infinity,maxHeight:.infinity)
             }
-            if !settingsOpen && (controlsVisible || model.readerError != nil || (!model.chapterLoading && chapter == nil)) {
+            if controlsVisible || model.readerError != nil || (!model.chapterLoading && chapter == nil) {
                 HStack(spacing: 14) {
                     Button { model.closeBook() } label: { Image(systemName:"chevron.left").frame(minWidth:32,minHeight:44) }
                         .accessibilityLabel("返回")
-                    Text(book.title).font(.headline).lineLimit(1).frame(maxWidth:.infinity,alignment:.leading)
+                    Text(book.title).font(ReaderArtwork.heading(.headline, size: 17)).lineLimit(1).frame(maxWidth:.infinity,alignment:.leading)
                     Button { showCatalog = true } label: { Image(systemName:"list.bullet").frame(minWidth:36,minHeight:44) }
                         .accessibilityLabel("目录").disabled(model.chapters.isEmpty)
                     if book.source == .online {
@@ -476,8 +596,9 @@ struct ReaderView: View {
                     }.accessibilityLabel("排版").disabled(browser == nil || model.chapterLoading)
                 }
                 .padding(.horizontal, 12)
-                .foregroundColor(dark ? rawShelfColor(0xe3e8e6) : rawShelfColor(0x24332f))
-                .background(dark ? rawShelfColor(0x202725) : rawShelfColor(0xf8faf8))
+                .disabled(settingsOpen)
+                .foregroundColor(dark ? rawShelfColor(0xF2E8D5) : rawShelfColor(0x25322C))
+                .background(paper)
             }
         }
         .foregroundColor(ink)
@@ -645,41 +766,34 @@ struct ContentView_Previews: PreviewProvider {
 
 private struct DiscoveryView: View {
     @ObservedObject var model: AppModel
+    @Environment(\.colorScheme) private var scheme
     @State private var expandedSource: String?
-    @State private var showPicker = false
+    @State private var showCategory = false
     @State private var showImport = false
     @State private var showCleanup = false
     @State private var removeUrl: String?
     @State private var editor: SourceEditorSession?
 
+    private var paper: PaperStyle { PaperStyle(dark: scheme == .dark) }
+
     var body: some View {
-        GeometryReader { viewport in
+        Group {
             if let state = model.sourceState {
-                let source = state.sources.first { $0.bookSourceUrl == state.selectedSourceUrl }
-                let editingSource = state.sources.first { $0.bookSourceUrl == expandedSource } ?? source
+                let editingSource = state.sources.first { $0.bookSourceUrl == expandedSource }
                 VStack(spacing: 0) {
-                    if state.isLoading { ProgressView().frame(maxWidth: .infinity).padding(8) }
-                    if state.selectedCategory == nil || showPicker {
-                        sourceList(state)
-                            .frame(maxHeight: state.selectedCategory == nil ? .infinity : viewport.size.height * 0.44)
-                    }
-                    if let category = state.selectedCategory {
-                        Divider()
-                        HStack(spacing: 12) {
-                            Text([source?.bookSourceName, category.title].compactMap { $0 }.joined(separator: " · "))
-                                .font(.subheadline.weight(.semibold)).lineLimit(2)
-                            Spacer()
-                            Button(showPicker ? "收起书源" : "切换书源或分类") {
-                                showPicker.toggle()
-                                if showPicker && expandedSource == nil { expandedSource = state.selectedSourceUrl }
-                            }.font(.subheadline)
-                        }.padding()
-                        results(state).id(category.url + (state.selectedSourceUrl ?? ""))
-                    }
+                    if state.isLoading && !showCategory { ProgressView().frame(maxWidth: .infinity).padding(8) }
+                    sourceList(state)
                 }
                 .toolbar {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button { model.showDiscovery = false } label: { Image(systemName: "arrow.left").foregroundStyle(paper.ink) }
+                            .accessibilityLabel("返回")
+                    }
+                    ToolbarItem(placement: .principal) {
+                        Text("发现").font(ReaderArtwork.heading(.title2, size: 22).weight(.bold)).foregroundStyle(paper.ink)
+                    }
                     ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("导入书源") { showImport = true }.disabled(state.isLoading)
+                        Button("导入书源") { showImport = true }.foregroundStyle(paper.ink).disabled(state.isLoading)
                     }
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Menu {
@@ -696,7 +810,7 @@ private struct DiscoveryView: View {
                                 }
                                 Button("移除当前书源", role: .destructive) { removeUrl = editingSource.bookSourceUrl }
                             }
-                        } label: { Label("书源管理", systemImage: "ellipsis.circle") }
+                        } label: { Label("书源管理", systemImage: "ellipsis").foregroundStyle(paper.ink) }
                         .disabled(state.isLoading)
                     }
                 }
@@ -704,8 +818,16 @@ private struct DiscoveryView: View {
                 ProgressView("正在读取书源…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .foregroundStyle(paper.ink)
+        .background(paper.canvas.ignoresSafeArea())
+        .toolbar(.visible, for: .navigationBar)
+        .toolbarBackground(paper.canvas, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .navigationBarBackButtonHidden(true)
         .navigationTitle("发现")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showCategory) { DiscoveryCategoryView(model: model) }
+        .onChange(of: showCategory) { open in if !open { model.store.backToCategories() } }
         .sheet(item: $editor) { session in SourceEditorView(store: model.store, session: session) }
         .sheet(isPresented: $showImport) {
             SourceImportDialog(store: model.store)
@@ -727,7 +849,7 @@ private struct DiscoveryView: View {
     private func sourceList(_ state: SourceBrowserUiState) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
-                if state.selectedCategory == nil, let message = state.message {
+                if let message = state.message {
                     Text(message).font(.footnote).foregroundStyle(.secondary)
                 }
                 if state.sources.isEmpty && !state.isLoading {
@@ -740,8 +862,13 @@ private struct DiscoveryView: View {
                             expandedSource = isOpen ? nil : source.bookSourceUrl
                         } label: {
                             HStack {
+                                let plant = isOpen ? 0 : 1
+                                if ReaderArtwork.plants.indices.contains(plant) {
+                                    Image(uiImage: ReaderArtwork.plants[plant]).resizable().scaledToFit()
+                                        .frame(width: 48, height: 54).accessibilityHidden(true)
+                                }
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(source.bookSourceName).font(.headline)
+                                    Text(source.bookSourceName).font(ReaderArtwork.heading(.headline, size: 17).weight(.bold))
                                     if !source.enabled { Text("已停用").font(.caption).foregroundStyle(.secondary) }
                                     else if let group = source.bookSourceGroup, !group.isEmpty {
                                         Text(group).font(.caption).foregroundStyle(.secondary)
@@ -749,53 +876,169 @@ private struct DiscoveryView: View {
                                 }
                                 Spacer()
                                 Image(systemName: isOpen ? "chevron.up" : "chevron.down")
-                                    .foregroundStyle(.tint).font(.caption.weight(.semibold))
-                            }.padding(14).contentShape(Rectangle())
+                                    .font(.caption.weight(.semibold)).accessibilityHidden(true)
+                            }.padding(.leading, 6).padding(.trailing, 14).frame(minHeight: 58)
+                                .background(isOpen ? Color.accentColor.opacity(0.12) : paper.panel).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityValue(isOpen ? "已展开" : "已收起")
                         if isOpen {
                             let options = state.categoryOptions(source: source)
                             if let notice = options.notice {
                                 Text(notice).font(.footnote).foregroundStyle(.secondary)
-                                    .padding([.horizontal, .bottom], 14)
+                                    .padding(12)
                             }
                             CategoryFlow {
                                 ForEach(options.categories, id: \.self) { category in
                                     if category.url.isEmpty { Text(category.title).font(.caption.weight(.semibold)).padding(6) }
                                     else {
-                                        let active = state.selectedSourceUrl == source.bookSourceUrl && state.selectedCategory == category
                                         Button {
-                                            showPicker = false
                                             model.store.exploreFrom(url: source.bookSourceUrl, category: category)
+                                            showCategory = true
                                         } label: {
                                             Text(category.title).font(.subheadline).padding(.horizontal, 12)
-                                                .frame(minHeight: 44).background(Color.accentColor.opacity(active ? 0.20 : 0.09), in: Capsule())
-                                        }.buttonStyle(.plain).foregroundStyle(.tint).disabled(state.isLoading)
+                                                .frame(minHeight: 36)
+                                                .background(paper.canvas, in: Capsule())
+                                                .overlay(Capsule().strokeBorder(paper.rule))
+                                                .frame(minHeight: 44)
+                                        }.buttonStyle(.plain).foregroundStyle(paper.ink)
+                                            .disabled(state.isLoading)
                                     }
                                 }
-                            }.padding([.horizontal, .bottom], 14)
+                            }.padding(.horizontal, 12).padding(.vertical, 6)
                         }
-                    }.background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                    }.background(paper.canvas).clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(paper.rule).allowsHitTesting(false))
                 }
-            }.padding(14)
+            }.padding(.horizontal, 18).padding(.vertical, 10)
         }
+    }
+}
+
+private struct DiscoveryCategoryView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.colorScheme) private var scheme
+    @State private var showDetails = false
+    private var paper: PaperStyle { PaperStyle(dark: scheme == .dark) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let state = model.sourceState {
+                if state.isLoading { ProgressView().frame(maxWidth: .infinity).padding(8) }
+                results(state)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .foregroundStyle(paper.ink)
+        .background(paper.canvas.ignoresSafeArea())
+        .navigationTitle(model.sourceState?.selectedCategory?.title ?? "分类书单")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(paper.canvas, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .navigationDestination(isPresented: $showDetails) { DiscoveryBookDetailsView(model: model) }
+        .onChange(of: showDetails) { open in if !open { model.store.closeBookDetails() } }
     }
 
     private func results(_ state: SourceBrowserUiState) -> some View {
-        List {
-            if let message = state.message { Text(message).font(.footnote).foregroundStyle(.secondary) }
-            ForEach(state.books, id: \.bookUrl) { book in
-                Button { model.store.addOnlineBook(book: book) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(book.name).font(.headline)
-                        if !book.author.isEmpty { Text(book.author).font(.caption).foregroundStyle(.secondary) }
-                        if !book.tags.isEmpty { Text(book.tags.joined(separator: " · ")).font(.caption2).foregroundStyle(.tint) }
-                        if !book.intro.isEmpty { Text(book.intro).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
-                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityHint("加入书架并阅读").disabled(state.isLoading)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if let source = state.sources.first(where: { $0.bookSourceUrl == state.selectedSourceUrl }) {
+                    Text(source.bookSourceName).font(.footnote.weight(.semibold)).foregroundStyle(paper.warmInk)
+                }
+                if let message = state.message { Text(message).font(.footnote).foregroundStyle(paper.muted) }
+                ForEach(state.books, id: \.bookUrl) { book in
+                    Button {
+                        model.store.openBookDetails(book: book)
+                        showDetails = true
+                    } label: {
+                        HStack(alignment: .top, spacing: 14) {
+                            ShelfCover(title: book.name, url: book.coverUrl).frame(width: 84, height: 109)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(book.name).font(ReaderArtwork.heading(.headline, size: 17).weight(.bold)).lineLimit(2)
+                                if !book.author.isEmpty { Text(book.author).font(.caption).foregroundStyle(paper.muted).lineLimit(1) }
+                                if !book.intro.isEmpty { Text(book.intro).font(.footnote).foregroundStyle(paper.muted).lineLimit(2) }
+                                if !book.tags.isEmpty {
+                                    CategoryFlow {
+                                        ForEach(book.tags, id: \.self) { tag in
+                                            Text(tag).font(.caption2).padding(.horizontal, 8).padding(.vertical, 4)
+                                                .foregroundStyle(paper.warmInk).background(paper.panel, in: Capsule())
+                                        }
+                                    }
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.padding(.vertical, 4).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityHint("查看书籍详情")
+                    Rectangle().fill(paper.rule).frame(height: 1)
+                }
+                if state.canRetryListing { Button("重试") { model.store.retryListing() }.disabled(state.isLoading) }
+                else if state.canLoadMore { Button("加载下一页") { model.store.loadMoreBooks() }.disabled(state.isLoading) }
+            }.padding(.horizontal, 18).padding(.vertical, 14)
+        }
+    }
+}
+
+private struct DiscoveryBookDetailsView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.colorScheme) private var scheme
+    private var paper: PaperStyle { PaperStyle(dark: scheme == .dark) }
+
+    var body: some View {
+        Group {
+            if let state = model.sourceState, let book = state.bookDetails {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        HStack(spacing: 16) {
+                            ShelfCover(title: book.name, url: book.coverUrl).frame(width: 92, height: 126)
+                            VStack(alignment: .leading, spacing: 8) {
+                                if let source = state.sources.first(where: { $0.bookSourceUrl == book.sourceUrl }) {
+                                    Text(source.bookSourceName).font(.caption.weight(.semibold)).foregroundStyle(paper.warmInk)
+                                }
+                                Text(book.name).font(ReaderArtwork.heading(.title2, size: 24).weight(.bold))
+                                if !book.author.isEmpty { Text(book.author).font(.subheadline).foregroundStyle(paper.muted) }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.padding(16).background(paper.panel, in: RoundedRectangle(cornerRadius: 18))
+                        if !book.tags.isEmpty {
+                            CategoryFlow {
+                                ForEach(book.tags, id: \.self) { tag in
+                                    Text(tag).font(.footnote).foregroundStyle(paper.warmInk)
+                                        .padding(.horizontal, 11).padding(.vertical, 6).background(paper.panel, in: Capsule())
+                                }
+                            }
+                        }
+                        if !book.latestChapter.isEmpty {
+                            Text("最新章节 · \(book.latestChapter)").font(.footnote).foregroundStyle(paper.warmInk)
+                        }
+                        Rectangle().fill(paper.rule).frame(height: 1)
+                        Text("简介").font(ReaderArtwork.heading(.headline, size: 18).weight(.bold))
+                            .accessibilityAddTraits(.isHeader)
+                        Text(book.intro.isEmpty ? (state.isLoadingDetails ? "正在读取书籍信息…" : "暂无简介") : book.intro)
+                            .font(.body).lineSpacing(4).foregroundStyle(paper.muted)
+                        if let message = state.detailMessage {
+                            Text(message).font(.footnote).foregroundStyle(paper.warmInk)
+                        }
+                        if state.isHandlingBookAction { ProgressView().frame(maxWidth: .infinity) }
+                    }.padding(.horizontal, 20).padding(.vertical, 16)
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 0) {
+                        Rectangle().fill(paper.rule).frame(height: 1)
+                        HStack(spacing: 12) {
+                            Button { model.store.addSelectedBook() } label: {
+                                Text(state.bookOnShelf ? "已在书架" : "加入书架").frame(maxWidth: .infinity, minHeight: 32)
+                            }.buttonStyle(.bordered).disabled(state.isHandlingBookAction || state.bookOnShelf)
+                            Button { model.store.readSelectedBook() } label: {
+                                Text("阅读").frame(maxWidth: .infinity, minHeight: 32)
+                            }.buttonStyle(.borderedProminent).disabled(state.isHandlingBookAction)
+                        }.padding(.horizontal, 20).padding(.vertical, 12)
+                    }.background(paper.canvas)
+                }
             }
-            if state.canRetryListing { Button("重试") { model.store.retryListing() }.disabled(state.isLoading) }
-            else if state.canLoadMore { Button("加载下一页") { model.store.loadMoreBooks() }.disabled(state.isLoading) }
-        }.listStyle(.plain)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .foregroundStyle(paper.ink)
+        .background(paper.canvas.ignoresSafeArea())
+        .navigationTitle("书籍详情")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(paper.canvas, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
     }
 }
 

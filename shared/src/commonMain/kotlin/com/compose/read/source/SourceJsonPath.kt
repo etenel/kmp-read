@@ -8,8 +8,14 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /** The data-only JSONPath operations used by text sources. */
 internal object SourceJsonPath {
-    fun query(root: JsonElement, path: String): List<JsonElement> {
+    fun query(root: JsonElement, path: String): List<JsonElement> = compile(path)(root)
+
+    fun compile(path: String): (JsonElement) -> List<JsonElement> {
         val steps = Parser(path.trim()).parse()
+        return { root -> query(root, steps) }
+    }
+
+    private fun query(root: JsonElement, steps: List<Step>): List<JsonElement> {
         var current = listOf(root)
         var budget = MAX_VISITED_NODES
         for ((descendants, selectors) in steps) {

@@ -1,7 +1,11 @@
 <resources>
     <!-- 沉浸式：系统栏透明，窗口背景与内容颜色延伸到状态栏/导航栏后面；
          图标明暗在运行期由主题动态设置。 -->
-    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+    <style name="AppTheme" parent="ReaderWindowTheme" />
+    <style name="ReaderWindowTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@drawable/launch_window</item>
+        <item name="android:windowLightStatusBar">@bool/launch_light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/launch_light_bars</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>

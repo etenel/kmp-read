@@ -12,6 +12,7 @@ import com.compose.read.source.parseExploreCategories
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -29,6 +30,11 @@ data class SourceBrowserUiState(
     val message: String? = null,
     val page: Int = 1,
     val canLoadMore: Boolean = false,
+    val bookDetails: SourceBook? = null,
+    val bookOnShelf: Boolean = false,
+    val isLoadingDetails: Boolean = false,
+    val isHandlingBookAction: Boolean = false,
+    val detailMessage: String? = null,
 ) {
     val obsoleteSources: List<LegadoBookSource> get() = sources.filter { it.isObsoleteSource }
 
@@ -172,11 +178,11 @@ class SourceBrowserViewModel(
         }
     }
 
-    fun explore(category: ExploreCategory) = perform {
+    fun explore(category: ExploreCategory) = performListing {
         openCategory(category)
     }
 
-    fun exploreFrom(url: String, category: ExploreCategory) = perform {
+    fun exploreFrom(url: String, category: ExploreCategory) = performListing {
         if (url != state.value.selectedSourceUrl) select(url)
         openCategory(category)
     }
@@ -188,7 +194,13 @@ class SourceBrowserViewModel(
     }
 
     fun backToCategories() {
-        if (state.value.isLoading) return
+        closeBookDetails()
+        if (listingJob?.isActive == true) {
+            operationGeneration++
+            listingJob?.cancel()
+            state.value = state.value.copy(isLoading = false)
+        }
+        listingJob = null
         failedPage = null
         state.value = state.value.copy(
             selectedCategory = null, searchQuery = null, books = emptyList(), message = null,
@@ -196,16 +208,81 @@ class SourceBrowserViewModel(
         )
     }
 
-    fun loadMore() = perform {
+    fun loadMore() = performListing {
         if (state.value.canLoadMore) loadPage(state.value.page + 1)
     }
 
-    fun retryListing() = perform { failedPage?.let { loadPage(it) } }
+    fun retryListing() = performListing { failedPage?.let { loadPage(it) } }
 
-    fun addBook(book: SourceBook, onAdded: (Book) -> Unit) = perform {
-        val saved = repository.addOnlineBook(book)
-        state.value = state.value.copy(message = "已加入书架：${saved.title}")
-        onAdded(saved)
+    private var listingJob: Job? = null
+
+    private fun performListing(action: suspend () -> Unit) {
+        if (state.value.isLoading) return
+        listingJob = launchOperation(action)
+    }
+
+    private var detailJob: Job? = null
+    private var detailActionJob: Job? = null
+    private var detailGeneration = 0
+
+    fun openBookDetails(book: SourceBook) {
+        closeBookDetails()
+        val generation = detailGeneration
+        state.value = state.value.copy(bookDetails = book, isLoadingDetails = true)
+        detailJob = scope.launch {
+            try {
+                val onShelf = repository.isOnlineBookOnShelf(book)
+                if (generation != detailGeneration) return@launch
+                if (onShelf) state.value = state.value.copy(bookOnShelf = true)
+                val details = repository.getOnlineBookDetails(book)
+                if (generation == detailGeneration) state.value = state.value.copy(bookDetails = details)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The listing already has a usable summary. Action errors are shown separately.
+            } finally {
+                if (generation == detailGeneration) state.value = state.value.copy(isLoadingDetails = false)
+            }
+        }
+    }
+
+    fun closeBookDetails() {
+        detailGeneration++
+        detailJob?.cancel()
+        detailActionJob?.cancel()
+        detailJob = null
+        detailActionJob = null
+        state.value = state.value.copy(
+            bookDetails = null, bookOnShelf = false, isLoadingDetails = false,
+            isHandlingBookAction = false, detailMessage = null,
+        )
+    }
+
+    fun addSelectedBook() = withBookDetails(repository::addOnlineBook) {
+        state.value = state.value.copy(bookOnShelf = true, detailMessage = "已加入书架")
+    }
+
+    fun readSelectedBook(onOpened: (Book) -> Unit) = withBookDetails(repository::readOnlineBook, onOpened)
+
+    private fun withBookDetails(action: suspend (SourceBook) -> Book, onSuccess: (Book) -> Unit) {
+        val book = state.value.bookDetails ?: return
+        if (state.value.isHandlingBookAction) return
+        state.value = state.value.copy(isHandlingBookAction = true, detailMessage = null)
+        val generation = detailGeneration
+        detailActionJob = scope.launch {
+            try {
+                val savedBook = action(book)
+                if (generation == detailGeneration) onSuccess(savedBook)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == detailGeneration) {
+                    state.value = state.value.copy(detailMessage = e.message ?: "操作失败，请重试")
+                }
+            } finally {
+                if (generation == detailGeneration) state.value = state.value.copy(isHandlingBookAction = false)
+            }
+        }
     }
 
     private suspend fun loadPage(page: Int) {
@@ -236,10 +313,16 @@ class SourceBrowserViewModel(
         )
     }
 
+    private var operationGeneration = 0
+
     private fun perform(action: suspend () -> Unit) {
-        if (state.value.isLoading) return
+        if (!state.value.isLoading) launchOperation(action)
+    }
+
+    private fun launchOperation(action: suspend () -> Unit): Job {
+        val generation = ++operationGeneration
         state.value = state.value.copy(isLoading = true, message = null)
-        scope.launch {
+        return scope.launch {
             try {
                 action()
             } catch (e: CancellationException) {
@@ -247,7 +330,7 @@ class SourceBrowserViewModel(
             } catch (e: Exception) {
                 state.value = state.value.copy(message = e.message ?: "操作失败，请重试")
             } finally {
-                state.value = state.value.copy(isLoading = false)
+                if (generation == operationGeneration) state.value = state.value.copy(isLoading = false)
             }
         }
     }

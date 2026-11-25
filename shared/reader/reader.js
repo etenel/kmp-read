@@ -20,16 +20,21 @@ const choices = {
     paper: {cream:'米白', white:'白纸', green:'豆绿', gray:'灰蓝', custom:'自定义'},
 };
 const swatches = [
-    ['墨黑','#242422'], ['深灰','#454c54'], ['石灰','#7c8794'], ['月白','#d9d7cf'], ['米白','#faf6ec'], ['纯白','#ffffff'],
+    ['墨黑','#242422'], ['深灰','#454c54'], ['石灰','#7c8794'], ['月白','#d9d7cf'], ['旧米白','#faf6ec'], ['纯白','#ffffff'],
     ['深褐','#50372d'], ['陶红','#b05045'], ['暖橘','#ec956d'], ['浅杏','#f3d9c7'], ['奶黄','#f4e4b0'], ['绯粉','#efd9e2'],
     ['墨绿','#263a30'], ['松绿','#54826e'], ['豆绿','#deebd9'], ['雾蓝','#e3e8ec'], ['海青','#347d95'], ['靛蓝','#34507d'],
     ['夜灰','#202322'], ['深蓝','#252e3e'], ['藤紫','#775f94'], ['丁香','#dcd1ee'], ['茶褐','#88674c'], ['沙金','#d2b981'],
 ];
+const quickColors = {
+    ink: [['纸墨','#25322c'], ['暖褐','#806b58'], ['灰褐','#a79d8d'], ['暖米白','#f2e8d5']],
+    background: [['暖纸白','#f8f4e9'], ['浅茶','#ecdecd'], ['雾绿','#dce1ce'], ['夜绿','#202b24']],
+};
 const colorSliders = ['color-hue','color-saturation','color-lightness'].map(byId);
-const defaults = {mode:'slide', family:'sans', size:18, leading:1.6, spacing:9, bold:false, script:'original', appearance:'auto',
-    light:{paper:'cream', ink:'#242422', background:'#faf6ec'}, dark:{paper:'custom', ink:'#d9d7cf', background:'#202322'}};
-const fonts = {sans:'system-ui, sans-serif', serif:'"Songti SC", "Noto Serif CJK SC", serif', mono:'ui-monospace, monospace'};
-const papers = {cream:['#242422','#faf6ec'], white:['#252525','#ffffff'], green:['#263a30','#deebd9'], gray:['#26313c','#e3e8ec']};
+const defaults = {mode:'slide', family:'serif', size:18, leading:1.8, spacing:16, bold:false, script:'original', appearance:'auto',
+    light:{paper:'cream', ink:'#25322c', background:'#f8f4e9'}, dark:{paper:'custom', ink:'#f2e8d5', background:'#202b24'}};
+const fonts = {sans:'system-ui, sans-serif', serif:'var(--heading-font)', mono:'ui-monospace, monospace'};
+const papers = {cream:['#25322c','#f8f4e9'], white:['#252525','#ffffff'], green:['#263a30','#deebd9'], gray:['#26313c','#e3e8ec']};
+const chapterNumber = /^(第\s*[〇零一二三四五六七八九十百千万两兩0-9]+\s*[章节回卷][\s：:、·—.－-]*)(?=\S)/;
 let config = {...defaults}, chapter, darkApp = false, scale = 1;
 let anchor = 0, page = 0, count = 1, length = 0, entries = [], boundaries = new Map();
 let dragging = null, animation = 0, reflowFrame = 0, scrollFrame = 0, converters = {};
@@ -56,14 +61,14 @@ function drawPalette() {
     const {background, ink} = colors();
     document.documentElement.style.setProperty('--paper', background);
     document.documentElement.style.setProperty('--ink', ink);
-    byId('ink').textContent = ink.toUpperCase();
-    byId('background').textContent = background.toUpperCase();
+    for (const [key,value] of Object.entries({ink,background})) {
+        byId(key).title = value.toUpperCase();
+        markSelected(byId('quick-' + key), 'color', value.toLowerCase());
+    }
     if (activeSetting === 'ink' || activeSetting === 'background') {
         const current = colors()[activeSetting].toLowerCase();
         byId('selected-color').textContent = current.toUpperCase();
-        for (const button of byId('swatches').children) {
-            button.setAttribute('aria-pressed', String(button.dataset.color === current));
-        }
+        markSelected(byId('swatches'), 'color', current);
     }
 }
 function drawStyle() {
@@ -87,13 +92,23 @@ function drawStyle() {
 function setFields() {
     const values = {...config,...colors()};
     for (const [name, options] of Object.entries(choices)) {
-        byId(name).textContent = options[values[name]] || '';
+        if (name !== 'mode') byId(name).textContent = options[values[name]] || '';
     }
     byId('bold').checked = config.bold;
-    for (const name of ['size','leading','spacing']) byId(name).value = config[name];
+    for (const name of ['leading','spacing']) byId(name).value = config[name];
     byId('sizeValue').textContent = config.size;
+    byId('size-smaller').disabled = config.size <= 12;
+    byId('size-larger').disabled = config.size >= 40;
     byId('leadingValue').textContent = config.leading.toFixed(1) + ' 倍';
     byId('spacingValue').textContent = config.spacing;
+    markSelected(byId('mode'), 'mode', config.mode);
+    const presets = [...byId('leading-presets').children].map(button => button.dataset.leading);
+    const leading = presets.reduce((closest, value) =>
+        Math.abs(value - config.leading) < Math.abs(closest - config.leading) ? value : closest);
+    markSelected(byId('leading-presets'), 'leading', leading);
+}
+function markSelected(group, key, value) {
+    for (const button of group.children) button.setAttribute('aria-pressed', String(button.dataset[key] === value));
 }
 function convert(text) {
     if (config.script === 'original') return text;
@@ -106,15 +121,25 @@ function writeText(article, data) {
     const entries = [];
     let length = 0;
     const fragment = document.createDocumentFragment();
+    function appendText(element, original, heading) {
+        const node = document.createTextNode(convert(original));
+        element.append(node);
+        entries.push({node, start:length, size:original.length, heading});
+        length += original.length;
+    }
     paragraphs.forEach((raw, i) => {
         const block = document.createElement(i === 0 ? 'h1' : 'p');
         // Use text nodes so markup in a downloaded book remains readable text.
         const original = raw || '\u00a0';
-        const converted = convert(original);
-        const node = document.createTextNode(converted);
-        block.append(node);
-        entries.push({node, start:length, size: original.length});
-        length += original.length;
+        const prefix = i === 0 ? original.match(chapterNumber)?.[1] : null;
+        if (prefix) {
+            const overline = document.createElement('span');
+            overline.className = 'chapter-number';
+            block.append(overline);
+            appendText(overline, prefix, true);
+            appendText(block, original.slice(prefix.length), true);
+        } else appendText(block, original, i === 0);
+        if (i > 0 && raw && !/^\s/.test(raw)) block.className = 'indent';
         fragment.append(block);
     });
     article.replaceChildren(fragment);
@@ -166,11 +191,12 @@ function accessiblePage() {
     for (let i = entries.indexOf(entryAt(from, entries)); i < entries.length; i++) {
         const e = entries[i];
         if (e.start >= until) break;
-        const block = document.createElement(i ? 'p' : 'h1');
+        const existingHeading = e.heading && fragment.lastElementChild?.tagName === 'H1';
+        const block = existingHeading ? fragment.lastElementChild : document.createElement(e.heading ? 'h1' : 'p');
         const start = Math.max(0,Math.floor((from-e.start)*e.node.length/e.size));
         const end = Math.min(e.node.length,Math.ceil((until-e.start)*e.node.length/e.size));
-        block.textContent = e.node.data.slice(start,end);
-        fragment.append(block);
+        block.append(e.node.data.slice(start,end));
+        if (!existingHeading) fragment.append(block);
     }
     spoken.replaceChildren(fragment);
 }
@@ -408,23 +434,51 @@ function hslToHex(hue, saturation, lightness) {
     });
     return '#' + channels.join('');
 }
-function setColor(value, syncSliders) {
-    Object.assign(colors(),{[activeSetting]:value, paper:'custom'});
-    if (syncSliders) hexToHsl(value).forEach((part,i) => { colorSliders[i].value = part; });
+function setColor(key, value) {
+    Object.assign(colors(),{[key]:value, paper:'custom'});
     byId('paper').textContent = choices.paper.custom;
     drawPalette();
 }
-for (const [name, color] of swatches) {
+function colorButton(name, color, select) {
     const button = document.createElement('button');
     button.type = 'button'; button.dataset.color = color;
     button.setAttribute('aria-label', name + ' ' + color.toUpperCase());
     button.style.setProperty('--swatch', color);
-    button.onclick = () => { setColor(color, true); saveSettings(); };
-    byId('swatches').append(button);
+    button.onclick = select;
+    return button;
+}
+function syncColorSliders(color) {
+    hexToHsl(color).forEach((part,i) => { colorSliders[i].value = part; });
+}
+for (const [name, color] of [...quickColors.ink, ...quickColors.background, ...swatches]) {
+    byId('swatches').append(colorButton(name, color, () => {
+        setColor(activeSetting, color);
+        syncColorSliders(color);
+        saveSettings();
+    }));
+}
+for (const [key, presets] of Object.entries(quickColors)) {
+    for (const [name, color] of presets) {
+        byId('quick-' + key).append(colorButton(name, color, () => {
+            setColor(key, color);
+            saveSettings();
+        }));
+    }
 }
 for (const slider of colorSliders) {
-    slider.oninput = () => setColor(hslToHex(...colorSliders.map(field => field.valueAsNumber)), false);
+    slider.oninput = () => setColor(activeSetting, hslToHex(...colorSliders.map(field => field.valueAsNumber)));
     slider.onchange = saveSettings;
+}
+byId('size-smaller').onclick = () => updateSetting('size', clamp(config.size - 1, 12, 40));
+byId('size-larger').onclick = () => updateSetting('size', clamp(config.size + 1, 12, 40));
+for (const button of byId('leading-presets').children) {
+    button.onclick = () => updateSetting('leading', button.dataset.leading);
+}
+for (const [mode, label] of Object.entries(choices.mode)) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.textContent = label; button.dataset.mode = mode;
+    button.onclick = () => updateSetting('mode', mode);
+    byId('mode').append(button);
 }
 function openDetail(button) {
     const id = button.dataset.setting;
@@ -445,7 +499,7 @@ function openDetail(button) {
         }));
     } else {
         byId('color-label').textContent = title;
-        hexToHsl(colors()[id]).forEach((part,i) => { colorSliders[i].value = part; });
+        syncColorSliders(colors()[id]);
         drawPalette();
     }
     detail.showModal();
@@ -454,7 +508,7 @@ function openDetail(button) {
 for (const button of dialog.querySelectorAll('[data-setting]')) button.onclick = () => openDetail(button);
 dialog.addEventListener('input', event => {
     const {id,value,checked} = event.target;
-    if (['size','leading','spacing','bold'].includes(id)) updateSetting(id, id === 'bold' ? checked : value);
+    if (['leading','spacing','bold'].includes(id)) updateSetting(id, id === 'bold' ? checked : value);
 });
 byId('done').onclick = () => dialog.close();
 byId('detail-back').onclick = byId('detail-done').onclick = () => detail.close();
@@ -651,4 +705,5 @@ sheet.addEventListener('scroll',() => {
     });
 },{passive:true});
 new ResizeObserver(scheduleLayout).observe(stage);
+document.fonts?.addEventListener('loadingdone', scheduleLayout);
 emit('ready');

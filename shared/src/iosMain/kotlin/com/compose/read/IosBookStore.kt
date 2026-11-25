@@ -39,7 +39,7 @@ class IosBookStore(private val repository: BookRepository) {
     var onLoadingChanged: ((Boolean) -> Unit)? = null
     var onReaderStateChanged: ((ReaderUiState) -> Unit)? = null
     var onSourceStateChanged: ((SourceBrowserUiState) -> Unit)? = null
-    var onBookAdded: ((Book) -> Unit)? = null
+    var onBookOpened: ((Book) -> Unit)? = null
 
     /** Swift 安装回调后调用，确保首次状态不丢失。 */
     fun start() {
@@ -137,7 +137,10 @@ class IosBookStore(private val repository: BookRepository) {
     fun exploreFrom(url: String, category: ExploreCategory) { sourceBrowser.exploreFrom(url, category) }
     fun backToCategories() { sourceBrowser.backToCategories() }
     fun loadMoreBooks() { sourceBrowser.loadMore() }
-    fun addOnlineBook(book: SourceBook) { sourceBrowser.addBook(book) { onBookAdded?.invoke(it) } }
+    fun openBookDetails(book: SourceBook) { sourceBrowser.openBookDetails(book) }
+    fun closeBookDetails() { sourceBrowser.closeBookDetails() }
+    fun addSelectedBook() { sourceBrowser.addSelectedBook() }
+    fun readSelectedBook() { sourceBrowser.readSelectedBook { onBookOpened?.invoke(it) } }
 
     fun findSourceMatches(book: Book, onChange: (SourceSwitchState) -> Unit) {
         closeSourceSwitch()

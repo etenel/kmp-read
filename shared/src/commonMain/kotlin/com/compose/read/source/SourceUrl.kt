@@ -67,7 +67,7 @@ internal fun expandSourceTemplate(
     require(page >= 1) { "页码必须从 1 开始" }
     rejectSourceScript(value)
     require(!templateVariable.replace(value, "").contains("{{")) {
-        "暂不支持 URL 中的 JavaScript 表达式；支持 {{key}} 和 {{page}}"
+        "暂不支持 URL 中的 JavaScript 表达式；支持 {{key}}、{{page}} 和同站点 Cookie 模板"
     }
     // 仅解析书源模板。关键词可能包含 <>、{{}} 等普通文本，插入后不能再次当成规则执行。
     val selectedPage = Regex("<([^<>]+)>").replace(value) { match ->
@@ -152,4 +152,12 @@ internal fun JsonElement?.sourceString(): String = when (this) {
     null -> ""
     is JsonPrimitive -> contentOrNull.orEmpty()
     else -> toString()
+}
+
+internal fun splitUrlOptions(value: String): Pair<String, JsonObject> {
+    rejectSourceScript(value)
+    val marker = Regex(",\\s*(?=\\{)").find(value) ?: return value to JsonObject(emptyMap())
+    val options = BookSourceParser.json.parseToJsonElement(value.substring(marker.range.last + 1))
+    require(options is JsonObject) { "URL 请求参数必须是 JSON 对象" }
+    return value.take(marker.range.first).trim() to options
 }

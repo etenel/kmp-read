@@ -1,5 +1,6 @@
 package com.compose.read.android.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,13 +16,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.compose.read.android.LocalShelfAppearance
 import com.compose.read.android.ShelfThemeDialog
 import com.compose.read.model.Book
@@ -39,61 +44,82 @@ fun BookshelfScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val appearance = LocalShelfAppearance.current
+    val recent = state.books.firstOrNull { it.id == appearance.recentBookId }
+        ?: state.books.firstOrNull { it.lastReadChapterId != null }
     var menu by remember { mutableStateOf(false) }
     var theme by rememberSaveable { mutableStateOf(false) }
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("书架", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold) }, actions = {
-                TextButton(onClick = onDiscovery) { Text("发现") }
-                Box {
-                    TextButton(onClick = { menu = true }) { Text("管理") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("添加本地书") }, onClick = { menu = false; onAddLocalBook() })
-                        DropdownMenuItem(text = { Text("扫描文件夹") }, onClick = { menu = false; onScanLocalBooks() })
-                        DropdownMenuItem(text = { Text("主题与外观") }, onClick = { menu = false; theme = true })
-                        DropdownMenuItem(text = { Text("刷新目录") }, enabled = !state.isLoading,
-                            onClick = { menu = false; viewModel.refresh() })
+            TopAppBar(
+                title = { Text("书架", style = MaterialTheme.typography.headlineLarge, fontFamily = readerHeading,
+                    fontWeight = FontWeight.Bold) },
+                actions = {
+                    TextButton(onClick = onDiscovery) { Text("发现", color = MaterialTheme.colorScheme.onSurface) }
+                    Box {
+                        TextButton(onClick = { menu = true }) { Text("管理", color = MaterialTheme.colorScheme.onSurface) }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("添加本地书") }, onClick = { menu = false; onAddLocalBook() })
+                            DropdownMenuItem(text = { Text("扫描文件夹") }, onClick = { menu = false; onScanLocalBooks() })
+                            DropdownMenuItem(text = { Text("主题与外观") }, onClick = { menu = false; theme = true })
+                            DropdownMenuItem(text = { Text("刷新目录") }, enabled = !state.isLoading,
+                                onClick = { menu = false; viewModel.refresh() })
+                        }
                     }
-                }
-            })
+                },
+            )
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("全部书籍 · " + state.books.size, Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = appearance::toggleLayout) { Text(if (appearance.grid) "列表视图" else "网格视图") }
+        val pullState = rememberPullRefreshState(state.isLoading, viewModel::refresh)
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding).pullRefresh(pullState)) {
+            val columns = when {
+                !appearance.grid -> GridCells.Fixed(1)
+                maxWidth < 540.dp -> GridCells.Fixed(2)
+                else -> GridCells.Adaptive(150.dp)
             }
-            Divider(color = MaterialTheme.colorScheme.outlineVariant)
-            state.errorMessage?.let { message ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(message, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = viewModel::refresh) { Text("重试") }
+            LazyVerticalGrid(
+                modifier = Modifier.fillMaxSize(),
+                columns = columns,
+                contentPadding = PaddingValues(start = 20.dp, top = 10.dp, end = 20.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(if (appearance.grid) 20.dp else 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                state.errorMessage?.let { message ->
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(message, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = viewModel::refresh) { Text("重试") }
+                        }
+                    }
                 }
-            }
-            val pullState = rememberPullRefreshState(state.isLoading, viewModel::refresh)
-            Box(Modifier.fillMaxSize().pullRefresh(pullState)) {
-                LazyVerticalGrid(
-                    modifier = Modifier.fillMaxSize(),
-                    columns = if (appearance.grid) GridCells.Adaptive(96.dp) else GridCells.Fixed(1),
-                    contentPadding = PaddingValues(vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (appearance.grid) 22.dp else 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    items(state.books, key = { it.id }) { book ->
-                        val click = Modifier.fillMaxWidth().clickable { onBookClick(book) }
-                        if (appearance.grid) {
-                            Column(click) {
-                                BookCover(book, Modifier.fillMaxWidth().aspectRatio(.72f))
-                                Spacer(Modifier.height(7.dp))
-                                BookTitle(book)
-                                BookByline(book)
-                                BookActivity(book, compact = true)
-                            }
-                        } else {
-                            Row(click, horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                BookCover(book, Modifier.size(62.dp, 86.dp))
-                                Column {
+                if (recent != null) item(span = { GridItemSpan(maxLineSpan) }) {
+                    ContinueReading(recent) { onBookClick(recent) }
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("全部书籍", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                            fontFamily = readerHeading, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            LayoutButton(grid = true, selected = appearance.grid) { appearance.changeLayout(true) }
+                            LayoutButton(grid = false, selected = !appearance.grid) { appearance.changeLayout(false) }
+                        }
+                    }
+                }
+                items(state.books, key = { it.id }) { book ->
+                    val click = Modifier.fillMaxWidth().clickable { onBookClick(book) }
+                    if (appearance.grid) {
+                        Column(click, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            IllustratedBookCover(book.title, book.coverUrl, Modifier.fillMaxWidth().aspectRatio(.82f))
+                            Spacer(Modifier.height(3.dp))
+                            BookTitle(book)
+                            BookActivity(book, compact = true)
+                        }
+                    } else {
+                        Column {
+                            Row(click.padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                IllustratedBookCover(book.title, book.coverUrl, Modifier.size(64.dp, 89.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     BookTitle(book)
                                     BookByline(book)
                                     BookActivity(book, compact = false)
@@ -101,25 +127,85 @@ fun BookshelfScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
+                            Divider(Modifier.padding(top = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         }
                     }
                 }
-                if (state.books.isEmpty() && !state.isLoading) {
-                    Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("还没有藏书", style = MaterialTheme.typography.titleLarge)
-                        Spacer(Modifier.height(16.dp))
-                        Button(onClick = onDiscovery) { Text("去发现找书") }
-                        TextButton(onClick = onAddLocalBook) { Text("导入本地书籍") }
-                        TextButton(onClick = onScanLocalBooks) { Text("扫描文件夹") }
-                    }
-                }
-                PullRefreshIndicator(state.isLoading, pullState, Modifier.align(Alignment.TopCenter),
-                    backgroundColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.primary)
             }
+            if (state.books.isEmpty() && !state.isLoading) {
+                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("还没有藏书", style = MaterialTheme.typography.titleLarge, fontFamily = readerHeading)
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = onDiscovery) { Text("去发现找书") }
+                    TextButton(onClick = onAddLocalBook) { Text("导入本地书籍") }
+                    TextButton(onClick = onScanLocalBooks) { Text("扫描文件夹") }
+                }
+            }
+            PullRefreshIndicator(state.isLoading, pullState, Modifier.align(Alignment.TopCenter),
+                backgroundColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.primary)
         }
     }
     if (theme) ShelfThemeDialog { theme = false }
+}
+
+@Composable
+private fun ContinueReading(book: Book, onOpen: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val progress = if (book.chapterCount > 0) ((book.readingChapterIndex + 1f) / book.chapterCount).coerceIn(0f, 1f) else 0f
+    Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            IllustratedBookCover(book.title, book.coverUrl, Modifier.size(76.dp, 108.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(book.title, style = MaterialTheme.typography.titleLarge, fontFamily = readerHeading,
+                    fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                book.latestChapterTitle?.let {
+                    Text("最新 · $it", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(colors.outlineVariant)) {
+                            Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(colors.primary))
+                        }
+                        Text(book.readingProgress, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    }
+                    Button(onClick = onOpen, shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
+                        Text("继续阅读", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LayoutButton(grid: Boolean, selected: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val label = if (grid) "网格视图" else "列表视图"
+    Surface(onClick = onClick, shape = RoundedCornerShape(10.dp), color = if (selected) colors.primary else colors.surface,
+        border = if (selected) null else androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant),
+        modifier = Modifier.size(44.dp).semantics { contentDescription = label; this.selected = selected }) {
+        Box(contentAlignment = Alignment.Center) {
+            val ink = if (selected) colors.onPrimary else colors.onSurface
+            Canvas(Modifier.size(18.dp)) {
+                val unit = size.width / 18f
+                if (grid) {
+                    for (x in listOf(2f, 10f)) for (y in listOf(2f, 10f)) {
+                        drawRoundRect(ink, Offset(x * unit, y * unit), Size(5 * unit, 5 * unit),
+                            CornerRadius(unit), style = Stroke(1.25f * unit))
+                    }
+                } else {
+                    for (y in listOf(4f, 9f, 14f)) {
+                        drawCircle(ink, unit, Offset(2 * unit, y * unit))
+                        drawLine(ink, Offset(6 * unit, y * unit), Offset(16 * unit, y * unit), 1.4f * unit, StrokeCap.Round)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -134,8 +220,8 @@ private fun BookActivity(book: Book, compact: Boolean) {
 
 @Composable
 private fun BookTitle(book: Book) {
-    Text(book.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-        maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Text(book.title, style = MaterialTheme.typography.titleMedium, fontFamily = readerHeading,
+        fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -145,19 +231,4 @@ private fun BookByline(book: Book) {
         color = MaterialTheme.colorScheme.onSurfaceVariant, overflow = TextOverflow.Ellipsis)
     if (book.tags.isNotEmpty()) Text(book.tags.joinToString(" · "), style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-}
-
-private val clothColors = listOf(Color(0xff425d69), Color(0xff6b4f50), Color(0xff697455), Color(0xff5a596f), Color(0xff876c48))
-
-@Composable
-private fun BookCover(book: Book, modifier: Modifier) {
-    val cloth = clothColors[Math.floorMod(book.title.hashCode(), clothColors.size)]
-    Box(modifier.clip(RoundedCornerShape(3.dp, 6.dp, 6.dp, 3.dp)).background(cloth)) {
-        Text(book.title, Modifier.align(Alignment.CenterStart).padding(start = 11.dp, end = 7.dp),
-            color = Color.White, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold,
-            style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
-        if (!book.coverUrl.isNullOrBlank()) AsyncImage(model = book.coverUrl, contentDescription = null,
-            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        Spacer(Modifier.fillMaxHeight().width(4.dp).background(Color.Black.copy(alpha = .14f)))
-    }
 }

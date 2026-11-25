@@ -40,7 +40,7 @@ SELECT book.*,
     reading.title AS reading_title,
     (SELECT count(*) FROM chapter WHERE book_id = book.id) AS chapter_count,
     coalesce(book.latest_chapter_title,
-        (SELECT title FROM chapter WHERE book_id = book.id ORDER BY `index` DESC LIMIT 1)) AS shelf_latest_title
+        (SELECT title FROM chapter WHERE book_id = book.id ORDER BY `index` DESC LIMIT 1), '') AS shelf_latest_title
 FROM book
 LEFT JOIN chapter AS reading ON reading.id = book.last_read_chapter_id AND reading.book_id = book.id
 WHERE book.is_on_shelf = 1
@@ -48,6 +48,9 @@ ORDER BY book.title;
 
 selectBookById:
 SELECT * FROM book WHERE id = ?;
+
+countChaptersForBook:
+SELECT count(*) FROM chapter WHERE book_id = ?;
 
 selectAllChaptersByBook:
 SELECT * FROM chapter WHERE book_id = ? ORDER BY `index`;
@@ -87,6 +90,9 @@ UPDATE book SET latest_chapter_title = ? WHERE id = ?;
 
 hideShelfEdition:
 UPDATE book SET is_on_shelf = 0 WHERE id = ?;
+
+showShelfEdition:
+UPDATE book SET is_on_shelf = 1 WHERE id = ?;
 
 insertOnlineBook:
 INSERT OR REPLACE INTO book(id, title, author, cover_url, description, last_read_chapter_id, source, source_url, book_url, toc_url, tags_json)

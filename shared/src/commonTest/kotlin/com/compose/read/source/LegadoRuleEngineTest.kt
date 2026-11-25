@@ -1,5 +1,6 @@
 package com.compose.read.source
 
+import com.fleeksoft.ksoup.Ksoup
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -23,6 +24,24 @@ class LegadoRuleEngineTest {
         assertEquals("第一本 & 续篇", engine.text(rows[0], "tag.a@text"))
         assertEquals("/book/one", engine.text(rows[0], "tag.a@href"))
         assertEquals("作者乙", engine.text(rows[1], "tag.span@text"))
+    }
+
+    @Test
+    fun givenAttachedRow_whenExtractingFields_thenKeepsNodeScopeWithoutSerializing() {
+        val page = Ksoup.parse("""<main class="outside"><section><h2>书名</h2><a href="/book">阅读</a></section></main>""")
+        val row = RuleInput("", root = page.selectFirst("section")!!) { error("Attached node should not be serialized") }
+
+        assertEquals("新名", engine.text(row, "tag.h2@text##^书##新"))
+        assertEquals("书名", engine.text(row, "@css:section > h2@text"))
+        assertEquals("", engine.text(row, "@css:.outside h2@text"))
+        assertEquals("/book", engine.text(engine.elements(row, "tag.a").single(), "href"))
+    }
+
+    @Test
+    fun givenSecondRow_whenSelectorDependsOnFragmentParent_thenUsesOriginalIsolatedScope() {
+        val row = engine.elements(engine.input(books, ""), ".book.1").single()
+        assertEquals("第二本", engine.text(row, "@css:article:first-child > a@text"))
+        assertEquals("第二本", engine.text(row, "@css:body article a@text"))
     }
 
     @Test

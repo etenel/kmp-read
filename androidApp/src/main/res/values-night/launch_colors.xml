@@ -1,0 +1,5 @@
+<resources>
+    <color name="launch_paper">#202B24</color>
+    <color name="launch_mark">#D6B591</color>
+    <bool name="launch_light_bars">false</bool>
+</resources>
