@@ -43,3 +43,5 @@ JVM tests have no system WebView; a cold Cookie initialization failure there is 
 Serve `shared/reader` on `http://127.0.0.1:18093` and run `ReaderFirstFrameCheck.js` with Playwright's `run-code --filename`. The check delays the bundled font, sends chapter data before settings, then applies a saved font size and dark palette. It verifies the page stays hidden on the native background until the font and layout are ready, and the first visible typography, pagination width, and reading position remain stable. Run again to cover reopening the page with a warm browser cache.
 
 With the same server, run `ReaderNavigationCheck.js` to check the persistent progress footer, overlay toolbar and direct next-chapter navigation in all four reading modes. The check delays the adjacent chapter and verifies the last chapter disables the button.
+
+Run `ReaderTouchCheck.js` in Chromium with the same server to check taps and swipes when WebView labels a finger non-primary, cancellation during a turn, and recovery on the next touch.

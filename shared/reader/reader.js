@@ -735,8 +735,18 @@ function toggleControls() {
 byId('controls-toggle').onclick = toggleControls;
 byId('previous').onclick=() => turn(-1, true);
 byId('next').onclick=() => turn(1, true);
-stage.addEventListener('pointerdown', e => {
-    if (!chapter || animation || modalOpen() || !e.isPrimary || e.target.closest('button') || e.button !== 0) return;
+function cancelDrag() {
+    if (dragging) cleanTurn();
+}
+document.addEventListener('pointerdown', e => {
+    if (!chapter || animation || modalOpen() || e.button !== 0) return;
+    // A stale touch outside the stage can make every new finger non-primary in WebView.
+    if (!e.isPrimary && e.pointerType !== 'touch') return;
+    if (dragging) {
+        cancelDrag();
+        if (!e.isPrimary) return;
+    }
+    if (!stage.contains(e.target) || e.target.closest('button')) return;
     pendingBoundary = null;
     dragging={id:e.pointerId,x:e.clientX,y:e.clientY,time:performance.now(),dir:0,progress:0,valid:false};
 });
@@ -755,13 +765,13 @@ stage.addEventListener('pointermove', e => {
     dragging.progress=clamp(-dragging.dir*dx/stage.clientWidth,0,1);
     if (dragging.valid) renderTurn(dragging.dir,dragging.progress,dragging.y-stage.getBoundingClientRect().top);
 });
-function release(e, cancel) {
+function release(e) {
     const drag=dragging;
     if (!drag || drag.id!==e.pointerId) return;
     dragging=null;
     const dx=e.clientX-drag.x, dy=e.clientY-drag.y;
     if (!drag.dir) {
-        if (!cancel && Math.hypot(dx,dy)<8 && performance.now()-drag.time<400 && !window.getSelection()?.toString()) {
+        if (Math.hypot(dx,dy)<8 && performance.now()-drag.time<400 && !window.getSelection()?.toString()) {
             const box = stage.getBoundingClientRect();
             const x = (e.clientX-box.left)/box.width, y = (e.clientY-box.top)/box.height;
             if (x>=.28 && x<=.72 && y>=.20 && y<=.80) toggleControls();
@@ -769,12 +779,20 @@ function release(e, cancel) {
         }
         return;
     }
-    const finish=!cancel && (drag.progress>.24 || (drag.progress>.07 && performance.now()-drag.time<360));
+    const finish=drag.progress>.24 || (drag.progress>.07 && performance.now()-drag.time<360);
     if (drag.valid) animate(drag.dir,drag.progress,finish?1:0,drag.y-stage.getBoundingClientRect().top);
     else if (finish) boundary(drag.dir);
 }
-stage.addEventListener('pointerup',e=>release(e,false));
-stage.addEventListener('pointercancel',e=>release(e,true));
+stage.addEventListener('pointerup', release);
+stage.addEventListener('pointercancel', e => {
+    if (dragging?.id === e.pointerId) cancelDrag();
+});
+document.addEventListener('lostpointercapture', e => {
+    // The text also loses its implicit capture when a swipe transfers capture to the stage.
+    if (dragging?.id === e.pointerId && !stage.hasPointerCapture(e.pointerId)) cancelDrag();
+});
+window.addEventListener('blur', cancelDrag);
+document.addEventListener('visibilitychange', () => { if (document.hidden) cancelDrag(); });
 document.addEventListener('keydown',e=>{
     if (!modalOpen() && ['ArrowRight','ArrowLeft'].includes(e.key)) { e.preventDefault(); turn(e.key==='ArrowRight'?1:-1); }
 });
