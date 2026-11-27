@@ -9,6 +9,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,6 +26,8 @@ data class ReaderUiState(
     val hasNext: Boolean = false,
     val isLoading: Boolean = true,
     val errorMessage: String? = null,
+    val anchor: Int = -1,
+    val cachedChapterIds: Set<String>? = null,
 )
 
 class ReaderViewModel(
@@ -37,10 +41,13 @@ class ReaderViewModel(
     private var chapters: List<Chapter> = emptyList()
     private var currentIndex = 0
     private var loadJob: Job? = null
+    private var catalogJob: Job? = null
     private var requestVersion = 0
     private var loadedChapter: Chapter? = null
     private val bodies = ReaderChapterLoader(repository, scope)
     private val progressLock = Mutex()
+    private var positionJob: Job? = null
+    private var position: com.compose.read.data.ReadingPosition? = null
 
     init {
         loadDirectory()
@@ -52,6 +59,9 @@ class ReaderViewModel(
         _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
         loadJob = scope.launch {
             try {
+                position = repository.readerValue("reader.position:${book.id}")?.let {
+                    runCatching { kotlinx.serialization.json.Json.decodeFromString<com.compose.read.data.ReadingPosition>(it) }.getOrNull()
+                }
                 val loaded = repository.getChapters(book.id)
                 if (version != requestVersion) return@launch
                 chapters = loaded
@@ -96,7 +106,23 @@ class ReaderViewModel(
         hasNext = currentIndex < chapters.size - 1,
         isLoading = isLoading,
         errorMessage = error,
+        anchor = position?.takeIf { it.chapterId == loadedChapter?.id }?.offset ?: -1,
+        cachedChapterIds = _uiState.value.cachedChapterIds,
     )
+
+    fun setCatalogOpen(open: Boolean) {
+        if (!open) {
+            catalogJob?.cancel()
+            catalogJob = null
+            _uiState.update { it.copy(cachedChapterIds = null) }
+        } else if (catalogJob?.isActive != true) {
+            catalogJob = scope.launch {
+                repository.observeCachedChapterIds(book.id)
+                    .catch { _uiState.update { it.copy(cachedChapterIds = null) } }
+                    .collect { ids -> _uiState.update { it.copy(cachedChapterIds = ids) } }
+            }
+        }
+    }
 
     fun currentState(): ReaderUiState = _uiState.value
 
@@ -171,6 +197,21 @@ class ReaderViewModel(
                 if (version == requestVersion) {
                     _uiState.value = buildState(isLoading = false, error = error.message ?: "正文加载失败，请重试")
                 }
+            }
+        }
+    }
+
+    fun recordPosition(chapterId: String, offset: Int) {
+        if (currentState().chapter?.id != chapterId || currentState().isLoading) return
+        val saved = com.compose.read.data.ReadingPosition(chapterId, offset.coerceAtLeast(0))
+        position = saved
+        positionJob?.cancel()
+        positionJob = progressScope.launch {
+            kotlinx.coroutines.delay(180)
+            if (currentState().chapter?.id != chapterId) return@launch
+            progressLock.withLock {
+                repository.saveReadingProgress(book.id, chapterId)
+                repository.saveReaderValue("reader.position:${book.id}", kotlinx.serialization.json.Json.encodeToString(com.compose.read.data.ReadingPosition.serializer(), saved))
             }
         }
     }

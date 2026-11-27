@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-starting>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -13,10 +13,13 @@
   <div id="other" class="sheet" aria-hidden="true"><article class="flow manuscript"></article></div>
   <div id="fold" aria-hidden="true"></div>
 </main>
-<button id="controls-toggle" class="sr-only" type="button" aria-expanded="false">显示阅读工具</button>
-<nav id="reader-controls" aria-label="阅读进度" hidden>
-  <button id="previous">上一页</button><output id="progress" aria-live="polite"></output><button id="next">下一页</button>
-</nav>
+<button id="controls-toggle" class="sr-only" type="button" aria-expanded="false">显示阅读栏</button>
+<footer id="reader-footer" aria-label="阅读进度">
+  <nav id="reader-controls" aria-label="阅读导航" hidden>
+    <button id="previous">上一章</button><button id="next">下一章</button>
+  </nav>
+  <span id="progress" role="progressbar" aria-label="全书阅读进度"></span>
+</footer>
 <dialog id="settings" aria-labelledby="settings-title">
   <header><h2 id="settings-title">阅读设置</h2><button type="button" class="panel-action" id="done">完成</button></header>
   <div class="panel-content">
@@ -42,6 +45,10 @@
       <div class="setting-row color-row">
         <button id="background" class="color-caption" type="button" data-setting="background" aria-haspopup="dialog">背景颜色</button>
         <div id="quick-background" class="setting-control quick-swatches" role="group" aria-label="背景颜色预设"></div>
+      </div>
+      <div class="setting-row color-row">
+        <button id="toolbar" class="color-caption" type="button" data-setting="toolbar" aria-haspopup="dialog">工具栏颜色</button>
+        <div id="quick-toolbar" class="setting-control quick-swatches" role="group" aria-label="工具栏颜色预设"></div>
       </div>
       <div class="setting-row turn-modes"><span id="mode-label">翻页方式</span>
         <div id="mode" class="setting-control segments" role="group" aria-labelledby="mode-label"></div>
@@ -71,12 +78,17 @@
     <div id="choices" class="settings-group" role="group" aria-labelledby="detail-title"></div>
     <div id="palette" hidden>
       <div class="palette-preview"><span id="color-label"></span><output id="selected-color"></output></div>
-      <div id="swatches" class="swatches" role="group" aria-label="颜色预设"></div>
+      <div id="color-wheel" aria-hidden="true"><span></span></div>
       <div class="settings-group palette-sliders" aria-label="自定义颜色">
-        <label class="setting-row">色相<input id="color-hue" type="range" min="0" max="359" step="1"></label>
-        <label class="setting-row">饱和度<input id="color-saturation" type="range" min="0" max="100" step="1"></label>
         <label class="setting-row">明度<input id="color-lightness" type="range" min="0" max="100" step="1"></label>
       </div>
+      <details class="more-settings"><summary>精细调色与预设</summary>
+        <div class="settings-group palette-sliders">
+        <label class="setting-row">色相<input id="color-hue" type="range" min="0" max="359" step="1"></label>
+        <label class="setting-row">饱和度<input id="color-saturation" type="range" min="0" max="100" step="1"></label>
+        </div>
+        <div id="swatches" class="swatches" role="group" aria-label="颜色预设"></div>
+      </details>
     </div>
   </div>
 </dialog>

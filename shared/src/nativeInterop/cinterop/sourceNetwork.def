@@ -1,0 +1,5 @@
+package = com.compose.read.nativeNetwork
+headers = reader_network.h
+headerFilter = reader_network.h
+staticLibraries = libreadernetwork.a
+linkerOpts = -framework Network -framework Security -framework Foundation

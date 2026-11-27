@@ -27,7 +27,8 @@ class SourceUrlTest {
     fun givenKeyAndPageTemplate_whenExpand_thenEncodesKeyAndRejectsScripts() {
         assertEquals("/s?q=%E4%B8%AD%20%26&p=2", expandSourceTemplate("/s?q={{key}}&p={{page}}", "中 &", 2))
         assertEquals("/list_2.html", expandSourceTemplate("/list<,_{{page}}>.html", "", 2))
-        assertFailsWith<IllegalArgumentException> { expandSourceTemplate("/s?p={{page-1}}", "", 1) }
+        assertEquals("/s?p=0", expandSourceTemplate("/s?p={{page-1}}", "", 1))
+        assertFailsWith<IllegalArgumentException> { expandSourceTemplate("/s?p={{page-2}}", "", 1) }
         assertFailsWith<IllegalArgumentException> { expandSourceTemplate("@js:java.ajax(url)", "", 1) }
     }
 

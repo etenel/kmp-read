@@ -8,6 +8,7 @@ package com.compose.read.model
  * @param title 章节标题
  * @param content 正文内容
  */
+@kotlinx.serialization.Serializable
 data class Chapter(
     val id: String,
     val bookId: String,

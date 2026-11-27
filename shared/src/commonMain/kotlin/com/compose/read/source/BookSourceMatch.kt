@@ -17,11 +17,15 @@ internal fun matchingChapter(current: Chapter?, chapters: List<SourceChapter>): 
     if (current == null) return 0
     val title = current.title.normalized()
     val exact = chapters.indices.filter { chapters[it].title.normalized() == title }
-    val number = chapterNumber.find(current.title)?.groupValues?.get(1)?.toLongOrNull()
+    val number = chapterOrdinal(current.title)
     val matches = if (exact.isEmpty() && number != null) chapters.indices.filter {
-        chapterNumber.find(chapters[it].title)?.groupValues?.get(1)?.toLongOrNull() == number
+        chapterOrdinal(chapters[it].title) == number
     } else exact
-    return matches.minByOrNull { abs(it - current.index) } ?: current.index.coerceIn(chapters.indices)
+    val core = current.title.replace(Regex("第[^章节回集]+[章节回集]"), "").normalized()
+    val titles = if (matches.isEmpty() && core.isNotEmpty()) chapters.indices.filter {
+        chapters[it].title.replace(Regex("第[^章节回集]+[章节回集]"), "").normalized() == core
+    } else matches
+    return titles.minByOrNull { abs(it - current.index) } ?: current.index.coerceIn(chapters.indices)
 }
 
 private val chapterNumber = Regex("^\\s*第\\s*([0-9]+)\\s*[章节回]")

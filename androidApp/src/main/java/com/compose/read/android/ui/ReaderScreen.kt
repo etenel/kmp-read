@@ -6,6 +6,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -15,19 +16,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -37,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.compose.read.android.R
 import com.compose.read.data.BookRepository
 import com.compose.read.model.Book
 import com.compose.read.model.BookSource
@@ -56,7 +62,7 @@ fun ReaderScreen(
     book: Book,
     progressScope: CoroutineScope,
     darkMode: Boolean,
-    onDarkModeChange: (Boolean) -> Unit,
+    onSystemBarsDarkChange: (Boolean) -> Unit,
     onBack: () -> Unit,
     onSourceSwitched: (Book) -> Unit,
 ) {
@@ -71,17 +77,26 @@ fun ReaderScreen(
     var controlsVisible by remember(book.id) { mutableStateOf(false) }
     var web by remember { mutableStateOf<WebView?>(null) }
     var settings by remember { mutableStateOf(prefs.getString("settings", null) ?: "{}") }
+    var settingsLoaded by remember(book.id) { mutableStateOf(false) }
+    LaunchedEffect(book.id) {
+        repository.readerValue("reader.settings")?.let { settings = it }
+        settingsLoaded = true
+    }
     val settingValues = remember(settings) { runCatching { JSONObject(settings) }.getOrDefault(JSONObject()) }
     val actualDark = when (settingValues.optString("appearance")) {
         "light" -> false
         "dark" -> true
         else -> darkMode
     }
-    LaunchedEffect(actualDark) { onDarkModeChange(actualDark) }
     val palette = settingValues.optJSONObject(if (actualDark) "dark" else "light")
     val paper = readerColor(palette?.optString("background"), if (actualDark) 0xff202b24 else 0xfff8f4e9)
     val ink = readerColor(palette?.optString("ink"), if (actualDark) 0xfff2e8d5 else 0xff25322c)
-    val controlsInk = if (paper.luminance() < .26) Color(0xfff2e8d5) else Color(0xff25322c)
+    var previewColor by remember(actualDark, settings) { mutableStateOf<String?>(null) }
+    val controlsBackground = readerColor(previewColor ?: palette?.optString("toolbar"), if (actualDark) 0xff303744 else 0xffe9dfd2)
+    val controlsInk = if (controlsBackground.luminance() > .179f) Color.Black else Color.White
+    val showBars = controlsVisible || state.errorMessage != null || (!state.isLoading && state.chapter == null)
+    val barSurface = if (showBars) controlsBackground else paper
+    LaunchedEffect(barSurface) { onSystemBarsDarkChange(barSurface.luminance() <= .179f) }
     val positionKey = "position_" + book.id
     val fontScale = LocalDensity.current.fontScale
     var targetChapter by rememberSaveable(book.id) { mutableStateOf("") }
@@ -97,13 +112,18 @@ fun ReaderScreen(
     BackHandler(settingsOpen) { closeSettings() }
 
     Scaffold(
-        containerColor = paper,
+        containerColor = barSurface,
         contentColor = ink,
     ) { inner ->
-        Box(Modifier.fillMaxSize().padding(inner)) {
+        val layoutDirection = LocalLayoutDirection.current
+        val bottomInset = inner.calculateBottomPadding()
+        val bottom = if (WindowInsets.tappableElement.getBottom(LocalDensity.current) == 0)
+            (bottomInset - 8.dp).coerceAtLeast(minOf(16.dp, bottomInset)) else bottomInset
+        Box(Modifier.fillMaxSize().padding(start = inner.calculateStartPadding(layoutDirection),
+            end = inner.calculateEndPadding(layoutDirection), top = inner.calculateTopPadding(), bottom = bottom).background(paper)) {
             val chapter = state.chapter
             when {
-                state.isLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                state.isLoading || !settingsLoaded -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 state.errorMessage != null -> Column(Modifier.align(Alignment.Center).padding(24.dp)) {
                     Text(state.errorMessage!!)
                     TextButton(onClick = viewModel::retry) { Text("重试") }
@@ -113,6 +133,7 @@ fun ReaderScreen(
                     val initialAnchor = remember(chapter.id) {
                         when (chapter.id) {
                             targetChapter -> targetAnchor
+                            chapter.id.takeIf { state.anchor >= 0 } -> state.anchor
                             prefs.getString(positionKey + ".chapter", null) -> prefs.getInt(positionKey + ".anchor", 0)
                             else -> 0
                         }
@@ -148,40 +169,53 @@ fun ReaderScreen(
                             "visible" -> viewModel.showPreparedChapter(currentId, message.optString("to"))
                             "position" -> {
                                 val offset = message.optInt("anchor").coerceAtLeast(0)
+                                viewModel.recordPosition(currentId, offset)
                                 prefs.edit().putString(positionKey + ".chapter", currentId).putInt(positionKey + ".anchor", offset).apply()
                                 if (targetChapter == currentId) targetAnchor = offset
                             }
                             "save" -> message.optJSONObject("settings")?.let {
                                 settings = it.toString()
                                 prefs.edit().putString("settings", settings).apply()
+                                progressScope.launch { repository.saveReaderValue("reader.settings", settings) }
                             }
                             "settings" -> settingsOpen = message.optBoolean("open")
+                            "toolbarPreview" -> previewColor = message.optString("color")
                             "controls" -> controlsVisible = message.optBoolean("visible")
                         }
                     }
                 }
             }
-            if (controlsVisible || state.errorMessage != null || (!state.isLoading && chapter == null)) {
-                TopAppBar(
-                    modifier = Modifier.align(Alignment.TopCenter).height(52.dp),
-                    windowInsets = WindowInsets(0, 0, 0, 0),
-                    title = { Text(book.title, fontFamily = readerHeading, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    navigationIcon = { TextButton(enabled = !settingsOpen, onClick = onBack) { Text("返回", color = controlsInk) } },
-                    actions = {
-                        TextButton(enabled = !settingsOpen && state.chapters.isNotEmpty(), onClick = { showCatalog = true }) { Text("目录", color = controlsInk) }
-                        if (book.source == BookSource.ONLINE) {
-                            TextButton(enabled = !settingsOpen && !state.isLoading, onClick = { showSourceSwitch = true }) { Text("换源", color = controlsInk) }
-                        }
-                        TextButton(enabled = !settingsOpen && web != null, onClick = { web?.evaluateJavascript("window.reader?.openSettings()", null) }) { Text("排版", color = controlsInk) }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = paper, titleContentColor = controlsInk),
-                )
+            if (showBars) {
+                Row(
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().background(controlsBackground)
+                        .heightIn(min = 48.dp).padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(enabled = !settingsOpen, onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, "返回", tint = controlsInk)
+                    }
+                    Text(book.title, Modifier.weight(1f), color = controlsInk, fontFamily = readerHeading,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                    ReaderBarButton("目录", controlsInk, !settingsOpen && state.chapters.isNotEmpty()) { showCatalog = true }
+                    if (book.source == BookSource.ONLINE) {
+                        ReaderBarButton("换源", controlsInk, !settingsOpen && !state.isLoading) { showSourceSwitch = true }
+                    }
+                    ReaderBarButton("排版", controlsInk, !settingsOpen && web != null) {
+                        web?.evaluateJavascript("window.reader.openSettings()", null)
+                    }
+                }
             }
         }
     }
-    if (showCatalog) ReaderCatalog(state, { showCatalog = false }) { index ->
-        jump(index, 0)
-        showCatalog = false
+    if (showCatalog) {
+        DisposableEffect(viewModel) {
+            viewModel.setCatalogOpen(true)
+            onDispose { viewModel.setCatalogOpen(false) }
+        }
+        ReaderCatalog(state, { showCatalog = false }) { index ->
+            jump(index, 0)
+            showCatalog = false
+        }
     }
     if (showSourceSwitch) SourceSwitchDialog(repository, book, state.chapter, onDismiss = { showSourceSwitch = false }) {
         showSourceSwitch = false
@@ -190,10 +224,24 @@ fun ReaderScreen(
 }
 
 @Composable
+private fun ReaderBarButton(label: String, ink: Color, enabled: Boolean, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.widthIn(min = 48.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp),
+        colors = ButtonDefaults.textButtonColors(contentColor = ink, disabledContentColor = ink.copy(alpha = .38f)),
+    ) {
+        Text(label, maxLines = 1)
+    }
+}
+
+@Composable
 private fun SourceSwitchDialog(repository: BookRepository, book: Book, chapter: Chapter?, onDismiss: () -> Unit, onSwitch: (Book) -> Unit) {
     val scope = rememberCoroutineScope()
     val model = remember(repository, book.id) { SourceSwitchViewModel(repository, book, scope) }
     val state by model.uiState.collectAsState()
+    var pending by remember { mutableStateOf<Pair<com.compose.read.ui.SourceMatch, String>?>(null) }
     LaunchedEffect(model) { model.findSources() }
     DisposableEffect(model) { onDispose { model.close() } }
     AlertDialog(
@@ -216,7 +264,7 @@ private fun SourceSwitchDialog(repository: BookRepository, book: Book, chapter: 
                                 Text(listOf(match.book.name, match.book.author).filter(String::isNotBlank).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall)
                             }
-                            TextButton(enabled = !state.switching, onClick = { model.select(match, chapter, onSwitch) }) { Text("切换") }
+                            TextButton(enabled = !state.switching, onClick = { model.preview(match, chapter) { message -> if (message != null) pending = match to message } }) { Text("切换") }
                         }
                     }
                 }
@@ -227,6 +275,11 @@ private fun SourceSwitchDialog(repository: BookRepository, book: Book, chapter: 
             if (!state.isSearching && !state.switching) TextButton(onClick = model::findSources) { Text("重新查找") }
         },
     )
+    pending?.let { (match, message) -> AlertDialog(onDismissRequest = { pending = null },
+        title = { Text("确认更换书源") }, text = { Text(message) },
+        confirmButton = { TextButton(onClick = { pending = null; model.select(match, chapter, onSwitch) }) { Text("确认切换") } },
+        dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } }) }
+
 }
 
 private fun chapterDocument(chapter: Chapter, index: Int, total: Int): JSONObject =
@@ -310,16 +363,19 @@ private fun ReaderCatalog(
         )
         Box(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
             LazyColumn(modifier = Modifier.fillMaxWidth().height(400.dp).padding(end = 36.dp), state = list) {
-                itemsIndexed(state.chapters) { index, chapter ->
+                itemsIndexed(state.chapters, key = { _, chapter -> chapter.id }) { index, chapter ->
                     val isCurrent = index == state.chapterIndex
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onSelect(index) }
                             .padding(horizontal = 20.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = chapter.title,
+                            modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodyLarge,
                             color = if (isCurrent) {
                                 MaterialTheme.colorScheme.primary
@@ -328,6 +384,14 @@ private fun ReaderCatalog(
                             },
                             fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                         )
+                        if (state.cachedChapterIds?.contains(chapter.id) == false) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_chapter_not_cached),
+                                contentDescription = "未缓存",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
             }

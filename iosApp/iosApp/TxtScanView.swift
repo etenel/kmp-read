@@ -90,6 +90,21 @@ extension AppModel {
 
     @MainActor
     fileprivate func importTxtFile(_ url: URL, in folder: URL?) async throws -> Bool {
+        if url.pathExtension.lowercased() == "epub" {
+            let base64 = try await Task.detached {
+                let granted = url.startAccessingSecurityScopedResource()
+                defer { if granted { url.stopAccessingSecurityScopedResource() } }
+                let data = try Data(contentsOf: url)
+                guard data.count <= 80 * 1024 * 1024 else { throw NSError(domain: "Epub", code: 1, userInfo: [NSLocalizedDescriptionKey: "EPUB 超过 80MB"]) }
+                return data.base64EncodedString()
+            }.value
+            return try await withCheckedThrowingContinuation { continuation in
+                store.importEpub(base64: base64, fileName: url.deletingPathExtension().lastPathComponent) { added, error in
+                    if let error { continuation.resume(throwing: NSError(domain: "Epub", code: 1, userInfo: [NSLocalizedDescriptionKey: error])) }
+                    else { continuation.resume(returning: added.boolValue) }
+                }
+            }
+        }
         let content = try await readTxt(url, in: folder)
         try Task.checkCancellation()
         let name = url.deletingPathExtension().lastPathComponent

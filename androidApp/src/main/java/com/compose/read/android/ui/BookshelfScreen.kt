@@ -41,6 +41,7 @@ fun BookshelfScreen(
     onAddLocalBook: () -> Unit,
     onDiscovery: () -> Unit,
     onScanLocalBooks: () -> Unit,
+    onLibraryTools: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsState()
     val appearance = LocalShelfAppearance.current
@@ -48,21 +49,30 @@ fun BookshelfScreen(
         ?: state.books.firstOrNull { it.lastReadChapterId != null }
     var menu by remember { mutableStateOf(false) }
     var theme by rememberSaveable { mutableStateOf(false) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("书架", style = MaterialTheme.typography.headlineLarge, fontFamily = readerHeading,
                     fontWeight = FontWeight.Bold) },
                 actions = {
-                    TextButton(onClick = onDiscovery) { Text("发现", color = MaterialTheme.colorScheme.onSurface) }
-                    Box {
-                        TextButton(onClick = { menu = true }) { Text("管理", color = MaterialTheme.colorScheme.onSurface) }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(text = { Text("添加本地书") }, onClick = { menu = false; onAddLocalBook() })
-                            DropdownMenuItem(text = { Text("扫描文件夹") }, onClick = { menu = false; onScanLocalBooks() })
-                            DropdownMenuItem(text = { Text("主题与外观") }, onClick = { menu = false; theme = true })
-                            DropdownMenuItem(text = { Text("刷新目录") }, enabled = !state.isLoading,
-                                onClick = { menu = false; viewModel.refresh() })
+                    if (editing) {
+                        TextButton(onClick = { editing = false }) { Text("完成") }
+                    } else {
+                        TextButton(onClick = onDiscovery) { Text("发现", color = MaterialTheme.colorScheme.onSurface) }
+                        Box {
+                            TextButton(onClick = { menu = true }) { Text("管理", color = MaterialTheme.colorScheme.onSurface) }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(text = { Text("添加本地书") }, onClick = { menu = false; onAddLocalBook() })
+                                DropdownMenuItem(text = { Text("扫描文件夹") }, onClick = { menu = false; onScanLocalBooks() })
+                                DropdownMenuItem(text = { Text("下载、缓存与备份") }, onClick = { menu = false; onLibraryTools() })
+                                DropdownMenuItem(text = { Text("主题与外观") }, onClick = { menu = false; theme = true })
+                                DropdownMenuItem(text = { Text("删除书籍") }, enabled = state.books.isNotEmpty(),
+                                    onClick = { menu = false; editing = true })
+                                DropdownMenuItem(text = { Text("刷新目录") }, enabled = !state.isLoading,
+                                    onClick = { menu = false; viewModel.refresh() })
+                            }
                         }
                     }
                 },
@@ -92,12 +102,12 @@ fun BookshelfScreen(
                         }
                     }
                 }
-                if (recent != null) item(span = { GridItemSpan(maxLineSpan) }) {
+                if (recent != null && !editing) item(span = { GridItemSpan(maxLineSpan) }) {
                     ContinueReading(recent) { onBookClick(recent) }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("全部书籍", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                        Text(if (editing) "选择要删除的书籍" else "全部书籍", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
                             fontFamily = readerHeading, fontWeight = FontWeight.Bold)
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             LayoutButton(grid = true, selected = appearance.grid) { appearance.changeLayout(true) }
@@ -106,13 +116,17 @@ fun BookshelfScreen(
                     }
                 }
                 items(state.books, key = { it.id }) { book ->
-                    val click = Modifier.fillMaxWidth().clickable { onBookClick(book) }
+                    val click = Modifier.fillMaxWidth().clickable(
+                        onClickLabel = if (editing) "删除《${book.title}》" else null,
+                    ) {
+                        if (editing) pendingDeleteId = book.id else onBookClick(book)
+                    }
                     if (appearance.grid) {
                         Column(click, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             IllustratedBookCover(book.title, book.coverUrl, Modifier.fillMaxWidth().aspectRatio(.82f))
                             Spacer(Modifier.height(3.dp))
                             BookTitle(book)
-                            BookActivity(book, compact = true)
+                            if (editing) DeleteBookLabel() else BookActivity(book, compact = true)
                         }
                     } else {
                         Column {
@@ -126,6 +140,7 @@ fun BookshelfScreen(
                                     if (book.description.isNotBlank()) Text(book.description, style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
+                                if (editing) DeleteBookLabel()
                             }
                             Divider(Modifier.padding(top = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         }
@@ -146,6 +161,24 @@ fun BookshelfScreen(
         }
     }
     if (theme) ShelfThemeDialog { theme = false }
+    state.books.firstOrNull { it.id == pendingDeleteId }?.let { book ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteId = null },
+            title = { Text("删除《${book.title}》？") },
+            text = { Text("书架上的阅读进度和离线内容会一起移除。导入时的原始 TXT 文件不受影响。") },
+            confirmButton = {
+                TextButton(onClick = { pendingDeleteId = null; viewModel.deleteBook(book.id) }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { pendingDeleteId = null }) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
+private fun DeleteBookLabel() {
+    Text("删除", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelLarge)
 }
 
 @Composable

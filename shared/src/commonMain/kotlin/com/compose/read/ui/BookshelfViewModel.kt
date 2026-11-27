@@ -60,5 +60,18 @@ class BookshelfViewModel(
         }
     }
 
+    fun deleteBook(bookId: String) {
+        scope.launch {
+            _uiState.value = _uiState.value.copy(errorMessage = null)
+            try {
+                repository.deleteBook(bookId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.value = _uiState.value.copy(errorMessage = error.message ?: "删除书籍失败，请重试")
+            }
+        }
+    }
+
     fun currentState(): BookshelfUiState = _uiState.value
 }

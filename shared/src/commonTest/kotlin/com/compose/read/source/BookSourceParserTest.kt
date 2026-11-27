@@ -25,6 +25,15 @@ class BookSourceParserTest {
     }
 
     @Test
+    fun givenLenientLegadoExport_whenImport_thenPreservesUnknownFieldsAndParsesSerializedRules() {
+        val input = """[{bookSourceUrl:'https://books.test',bookSourceName:'书源',
+            ruleSearch:"{name:'a@text',}", extra:{futureFlag:true},}]"""
+        val entry = BookSourceParser.parseEntries(input).single()
+        assertEquals("a@text", entry.source.ruleSearch.name)
+        assertEquals("""{"futureFlag":true}""", entry.definition["extra"].toString())
+    }
+
+    @Test
     fun givenMalformedEntry_whenImport_thenReportsPositionAndRejectsWholeBatch() {
         val error = assertFailsWith<IllegalArgumentException> {
             BookSourceParser.parse("""[{"bookSourceUrl":"https://ok.test","bookSourceName":"正常"},{"bookSourceUrl":"https://bad.test","bookSourceName":""}]""")

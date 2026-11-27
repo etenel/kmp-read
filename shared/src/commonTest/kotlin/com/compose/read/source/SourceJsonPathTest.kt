@@ -45,7 +45,6 @@ class SourceJsonPathTest {
         assertEquals("", engine.content(response, "$.data"))
         assertTrue(assertFailsWith<IllegalArgumentException> { engine.text("<p>not JSON</p>", "@json:$.name") }
             .message.orEmpty().contains("JSON 响应"))
-        assertTrue(assertFailsWith<IllegalArgumentException> { engine.text(response, "$.data.paragraphs[?(@)]") }
-            .message.orEmpty().contains("过滤"))
+        assertEquals(engine.texts(response, "$.data.paragraphs"), engine.texts(response, "$.data.paragraphs[?(@)]"))
     }
 }

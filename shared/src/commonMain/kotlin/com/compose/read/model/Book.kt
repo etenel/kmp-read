@@ -25,6 +25,7 @@ enum class BookSource {
  * @param tocUrl 网站目录地址
  * @param tags 书源返回的分类和标签，保留网站的展示顺序
  */
+@kotlinx.serialization.Serializable
 data class Book(
     val id: String,
     val title: String,

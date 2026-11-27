@@ -42,7 +42,7 @@ class SourceSwitchViewModel(
         if (switch?.isActive == true) return
         search?.cancel()
         state.value = SourceSwitchState(isSearching = true)
-        search = scope.launch {
+        search = scope.launch(com.compose.read.source.SourceRequestPriority.Background) {
             try {
                 val all = repository.getBookSources()
                 val sources = all.filter { !it.isObsoleteSource && it.bookSourceUrl != book.sourceUrl && it.searchUrl.isNotBlank() }
@@ -70,6 +70,17 @@ class SourceSwitchViewModel(
             } catch (e: Exception) {
                 state.update { it.copy(isSearching = false, error = e.message ?: "无法查找其他书源") }
             }
+        }
+    }
+
+    fun preview(match: SourceMatch, chapter: Chapter?, complete: (String?) -> Unit) {
+        if (state.value.switching) return
+        state.update { it.copy(switching = true, error = null) }
+        switch = scope.launch {
+            try { complete(repository.previewSourceSwitch(book, chapter, match.book)) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { state.update { it.copy(error = e.message ?: "目录验证失败") }; complete(null) }
+            finally { state.update { it.copy(switching = false) } }
         }
     }
 

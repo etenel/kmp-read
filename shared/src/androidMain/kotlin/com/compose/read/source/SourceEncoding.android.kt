@@ -17,3 +17,8 @@ internal actual fun decodeGbSourceText(bytes: ByteArray): String? = try {
 } catch (_: CharacterCodingException) {
     null
 }
+
+internal actual fun decodeLegacySourceText(bytes: ByteArray, encoding: SourceEncoding): String? = try {
+    val label = if (encoding in setOf(SourceEncoding.GB2312, SourceEncoding.GBK)) "GB18030" else encoding.label
+    Charset.forName(label).newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+} catch (_: CharacterCodingException) { null }

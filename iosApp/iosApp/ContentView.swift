@@ -21,11 +21,15 @@ final class AppModel: ObservableObject {
     @Published private var reading: ReaderUiState?
     @Published var sourceState: SourceBrowserUiState?
     @Published var showDiscovery = false
+    @Published var showLibraryTools = false
+    @Published var libraryState: LibraryToolsState?
 
     var chapters: [Chapter] { reading?.chapters ?? [] }
+    var cachedChapterIds: Set<String>? { reading?.cachedChapterIds }
     var chapter: Chapter? { reading?.chapter }
     var currentIndex: Int { Int(reading?.chapterIndex ?? 0) }
     var chapterLoading: Bool { reading?.isLoading ?? true }
+    var readerAnchor: Int { Int(reading?.anchor ?? -1) }
     var readerError: String? { reading?.errorMessage }
 
     // 导入相关
@@ -63,6 +67,7 @@ final class AppModel: ObservableObject {
                 if self?.showDiscovery == true { self?.openBook(book) }
             }
         }
+        store.onLibraryStateChanged = { [weak self] state in DispatchQueue.main.async { self?.libraryState = state } }
         store.start()
     }
 
@@ -80,6 +85,11 @@ final class AppModel: ObservableObject {
         await withCheckedContinuation { (finished: CheckedContinuation<Void, Never>) in
             store.refreshBooks(onFinished: { finished.resume() })
         }
+    }
+
+    func deleteBook(_ id: String) {
+        errorMessage = nil
+        store.deleteBook(bookId: id)
     }
 
     func openBook(_ book: Book) {
@@ -135,8 +145,7 @@ struct ContentView: View {
         ZStack {
             BookshelfView(model: model).accessibilityHidden(launching).allowsHitTesting(!launching)
             if launching {
-                ReaderLaunchView(paper: paper.canvas, ink: paper.ink,
-                                 accent: paper.dark && accent == defaultShelfAccent ? paper.warmInk : color, dark: paper.dark) {
+                ReaderLaunchView(accent: accent, dark: paper.dark) {
                     launching = false
                 }.zIndex(1)
             }
@@ -145,7 +154,7 @@ struct ContentView: View {
                 get: { model.selectedBook != nil },
                 set: { if !$0 && model.selectedBook != nil { model.closeBook() } }
             )) {
-                if let book = model.selectedBook { ReaderView(model: model, book: book).id(book.id).tint(color) }
+                if let book = model.selectedBook { ReaderView(model: model, book: book, appDark: paper.dark).id(book.id).tint(color) }
             }
             .tint(color)
             .accentColor(color)
@@ -187,6 +196,8 @@ struct BookshelfView: View {
     @AppStorage("libraryRecentBook") private var recentBookId = ""
     @Environment(\.colorScheme) private var scheme
     @State private var showTheme = false
+    @State private var editing = false
+    @State private var pendingDelete: Book?
 
     private var paper: PaperStyle { PaperStyle(dark: scheme == .dark) }
     private var recent: Book? {
@@ -199,13 +210,19 @@ struct BookshelfView: View {
                 HStack(spacing: 18) {
                     Text("书架").font(ReaderArtwork.heading(.largeTitle, size: 34).weight(.bold)).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button("发现") { model.showDiscovery = true }
-                    Menu {
-                        Button("添加本地书") { model.showFileImporter = true }
-                        Button("扫描文件夹") { model.showTxtScan = true }
-                        Button("主题与外观") { showTheme = true }
-                        Button("刷新目录") { model.refresh() }.disabled(model.isLoading)
-                    } label: { Text("管理").frame(minHeight: 44) }
+                    if editing {
+                        Button("完成") { editing = false }
+                    } else {
+                        Button("发现") { model.showDiscovery = true }
+                        Menu {
+                            Button("下载、缓存与备份") { model.showLibraryTools = true }
+                            Button("添加本地书") { model.showFileImporter = true }
+                            Button("扫描文件夹") { model.showTxtScan = true }
+                            Button("主题与外观") { showTheme = true }
+                            Button("删除书籍", role: .destructive) { editing = true }.disabled(model.books.isEmpty)
+                            Button("刷新目录") { model.refresh() }.disabled(model.isLoading)
+                        } label: { Text("管理").frame(minHeight: 44) }
+                    }
                 }
                 .font(.subheadline.weight(.medium)).foregroundStyle(paper.ink).padding(.horizontal, 20).padding(.vertical, 6)
                 GeometryReader { viewport in
@@ -218,9 +235,9 @@ struct BookshelfView: View {
                                     Button("重试") { model.refresh() }
                                 }
                             }
-                            if let recent { resumeCard(recent) }
+                            if let recent, !editing { resumeCard(recent) }
                             HStack {
-                                Text("全部书籍").font(ReaderArtwork.heading(.title2, size: 22).weight(.bold)).accessibilityAddTraits(.isHeader)
+                                Text(editing ? "选择要删除的书籍" : "全部书籍").font(ReaderArtwork.heading(.title2, size: 22).weight(.bold)).accessibilityAddTraits(.isHeader)
                                 Spacer()
                                 layoutButton("网格视图", icon: "square.grid.2x2", active: grid) { grid = true }
                                 layoutButton("列表视图", icon: "list.bullet", active: !grid) { grid = false }
@@ -257,7 +274,15 @@ struct BookshelfView: View {
                 TxtScanView(model: model).toolbar(.visible, for: .navigationBar)
             }
             .sheet(isPresented: $showTheme) { LibraryAppearanceView() }
-            .fileImporter(isPresented: $model.showFileImporter, allowedContentTypes: model.showTxtScan ? [.folder] : [.plainText]) { result in
+            .alert("删除《\(pendingDelete?.title ?? "")》？", isPresented: Binding(
+                get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }
+            ), presenting: pendingDelete) { book in
+                Button("删除", role: .destructive) { model.deleteBook(book.id) }
+                Button("取消", role: .cancel) { }
+            } message: { _ in
+                Text("书架上的阅读进度和离线内容会一起移除。导入时的原始 TXT 文件不受影响。")
+            }
+            .fileImporter(isPresented: $model.showFileImporter, allowedContentTypes: model.showTxtScan ? [.folder] : [.plainText, UTType(filenameExtension: "epub") ?? .data]) { result in
                 switch result {
                 case .success(let url):
                     if model.showTxtScan { model.txtScanFolder = url }
@@ -265,6 +290,7 @@ struct BookshelfView: View {
                 case .failure(let error): model.reportTxtPicker(error)
                 }
             }
+            .sheet(isPresented: $model.showLibraryTools) { LibraryToolsSheet(model: model) }
             .txtImportNotice(model)
         }
     }
@@ -311,12 +337,14 @@ struct BookshelfView: View {
     }
 
     private func bookRow(_ book: Book) -> some View {
-        Button { model.openBook(book) } label: {
+        Button {
+            if editing { pendingDelete = book } else { model.openBook(book) }
+        } label: {
             if grid {
                 VStack(alignment: .leading, spacing: 4) {
                     ShelfCover(title: book.title, url: book.coverUrl).aspectRatio(0.82, contentMode: .fit)
                     shelfTitle(book).padding(.top, 2)
-                    shelfActivity(book, compact: true)
+                    if editing { deleteBookLabel } else { shelfActivity(book, compact: true) }
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             } else {
                 VStack(spacing: 10) {
@@ -326,16 +354,21 @@ struct BookshelfView: View {
                             shelfTitle(book)
                             shelfByline(book)
                             shelfActivity(book, compact: false)
-                            if !book.description.isEmpty {
-                                Text(book.description).font(.footnote).foregroundStyle(paper.muted).lineLimit(2)
+                            if !book.description_.isEmpty {
+                                Text(book.description_).font(.footnote).foregroundStyle(paper.muted).lineLimit(2)
                             }
                         }
                         Spacer(minLength: 0)
+                        if editing { deleteBookLabel }
                     }.contentShape(Rectangle())
                     Rectangle().fill(paper.rule).frame(height: 1)
                 }
             }
         }.buttonStyle(.plain)
+    }
+
+    private var deleteBookLabel: some View {
+        Text("删除").font(.subheadline).foregroundStyle(.red)
     }
 
     private func shelfTitle(_ book: Book) -> some View {
@@ -362,7 +395,7 @@ struct BookshelfView: View {
     }
 }
 
-private enum ReaderArtwork {
+enum ReaderArtwork {
     static let covers = tiles("cover-atlas", extension: "jpg", rows: 2, inset: 2)
     static let plants = tiles("source-botany", extension: "png", rows: 1, inset: 0)
 
@@ -421,6 +454,106 @@ private struct ShelfCover: View {
 
 private let defaultShelfAccent = 0x376756
 
+private struct WheelColor {
+    var hue: CGFloat
+    var saturation: CGFloat
+    var brightness: CGFloat
+
+    init(rgb: Int) {
+        var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0
+        UIColor(rawShelfColor(rgb)).getHue(&h, saturation: &s, brightness: &v, alpha: nil)
+        hue = h; saturation = s; brightness = v
+    }
+
+    var rgb: Int {
+        let color = UIColor(hue: hue, saturation: saturation, brightness: brightness, alpha: 1)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: nil)
+        return Int((r * 255).rounded()) << 16 | Int((g * 255).rounded()) << 8 | Int((b * 255).rounded())
+    }
+}
+
+private struct ThemeColorWheel: View {
+    @Binding var accent: Int
+    @State private var selection: WheelColor
+    private let spectrum = (0...6).map { Color(hue: Double($0) / 6, saturation: 1, brightness: 1) }
+
+    init(accent: Binding<Int>) {
+        _accent = accent
+        _selection = State(initialValue: WheelColor(rgb: accent.wrappedValue))
+    }
+
+    private func select(_ next: WheelColor) {
+        selection = next
+        if accent != next.rgb { accent = next.rgb }
+    }
+
+    private func adjustHue(_ steps: CGFloat) {
+        var next = selection
+        next.hue = (next.hue + steps / 24 + 1).truncatingRemainder(dividingBy: 1)
+        select(next)
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            GeometryReader { geometry in
+                let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
+                let radius = min(center.x, center.y) - 10
+                let angle = selection.hue * 2 * .pi
+                ZStack {
+                    Circle().fill(AngularGradient(colors: spectrum, center: .center))
+                    Circle().fill(RadialGradient(colors: [.white, .white.opacity(0)], center: .center, startRadius: 0, endRadius: radius))
+                    Circle().fill(.black.opacity(1 - selection.brightness))
+                }
+                .padding(10)
+                .overlay(alignment: .topLeading) {
+                    Circle().fill(rawShelfColor(selection.rgb))
+                        .overlay(Circle().strokeBorder(.white, lineWidth: 2.5))
+                        .shadow(color: .black.opacity(0.65), radius: 1)
+                        .frame(width: 17, height: 17)
+                        .position(x: center.x + radius * selection.saturation * cos(angle),
+                                  y: center.y + radius * selection.saturation * sin(angle))
+                }
+                .contentShape(Circle())
+                .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { gesture in
+                    let dx = gesture.location.x - center.x, dy = gesture.location.y - center.y
+                    let distance = hypot(dx, dy)
+                    var next = selection
+                    if distance >= 1 {
+                        next.hue = (atan2(dy, dx) / (2 * .pi) + 1).truncatingRemainder(dividingBy: 1)
+                    }
+                    next.saturation = min(1, distance / radius)
+                    select(next)
+                })
+            }
+            .frame(width: 184, height: 184)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("圆形取色板")
+            .accessibilityValue(String(format: "#%06X", accent))
+            .accessibilityAdjustableAction { direction in adjustHue(direction == .increment ? 1 : -1) }
+            .accessibilityAction(named: "增加饱和度") {
+                var next = selection; next.saturation = min(1, next.saturation + 0.1); select(next)
+            }
+            .accessibilityAction(named: "减少饱和度") {
+                var next = selection; next.saturation = max(0, next.saturation - 0.1); select(next)
+            }
+            HStack {
+                Text("明度")
+                Slider(value: Binding(get: { selection.brightness }, set: { value in
+                    var next = selection
+                    next.brightness = value
+                    select(next)
+                })).accessibilityLabel("明度")
+                Text(selection.brightness, format: .percent.precision(.fractionLength(0)))
+                    .monospacedDigit().font(.caption)
+            }
+        }
+        .onChange(of: accent) { value in
+            if selection.rgb != value { selection = WheelColor(rgb: value) }
+        }
+    }
+}
+
 private struct LibraryAppearanceView: View {
     @AppStorage("libraryAppearance") private var appearance = "system"
     @AppStorage("libraryAccent") private var accent = defaultShelfAccent
@@ -446,7 +579,8 @@ private struct LibraryAppearanceView: View {
                             Spacer()
                         }
                     }
-                    ColorPicker("自定义颜色", selection: Binding(get: { rawShelfColor(accent) }, set: { color in
+                    ThemeColorWheel(accent: $accent)
+                    ColorPicker(String(format: "#%06X", accent), selection: Binding(get: { rawShelfColor(accent) }, set: { color in
                         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
                         if UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a) {
                             accent = Int((r * 255).rounded()) << 16 | Int((g * 255).rounded()) << 8 | Int((b * 255).rounded())
@@ -467,9 +601,11 @@ private struct LibraryAppearanceView: View {
 struct ReaderView: View {
     @ObservedObject var model: AppModel
     let book: Book
-    @Environment(\.colorScheme) private var colorScheme
+    let appDark: Bool
+    @State private var toolbarPreview: Int?
     @Environment(\.sizeCategory) private var sizeCategory
     @AppStorage("readerLayoutSettings") private var settings = ""
+    @State private var settingsLoaded = false
     @State private var showCatalog = false
     @State private var settingsOpen = false
     @State private var browser: WKWebView?
@@ -498,20 +634,20 @@ struct ReaderView: View {
         switch values["appearance"] as? String {
         case "dark": return true
         case "light": return false
-        default: return colorScheme == .dark
+        default: return appDark
         }
     }
 
-    private func color(_ key: String, fallback: UInt64) -> Color {
+    private func colorValue(_ key: String, fallback: Int) -> Int {
         let palette = values[dark ? "dark" : "light"] as? [String: Any]
         let string = (palette?[key] as? String) ?? ""
-        let hex = UInt64(string.dropFirst(), radix: 16) ?? fallback
-        return Color(red:Double((hex >> 16) & 255)/255, green:Double((hex >> 8) & 255)/255, blue:Double(hex & 255)/255)
+        return Int(string.dropFirst(), radix: 16) ?? fallback
     }
 
     private var positionKey: String { "readerPosition." + book.id }
     private func offset(for id: String) -> Int {
         if targetChapter == id { return targetAnchor }
+        if model.readerAnchor >= 0 { return model.readerAnchor }
         guard let position = UserDefaults.standard.dictionary(forKey:positionKey),
               position["chapter"] as? String == id else { return 0 }
         return position["anchor"] as? Int ?? 0
@@ -532,13 +668,18 @@ struct ReaderView: View {
         switch message["type"] as? String {
         case "position":
             let offset = max(0, message["anchor"] as? Int ?? 0)
+            model.store.saveReaderPosition(chapterId: current.id, offset: Int32(offset))
             UserDefaults.standard.set(["chapter":current.id, "anchor":offset], forKey:positionKey)
             if targetChapter == current.id { targetAnchor = offset }
         case "save":
             if let values = message["settings"], let data = try? JSONSerialization.data(withJSONObject:values) {
+                toolbarPreview = nil
                 settings = String(decoding:data, as:UTF8.self)
+                model.store.saveReaderValue(key: "reader.settings", value: settings)
             }
         case "settings": settingsOpen = message["open"] as? Bool ?? false
+        case "toolbarPreview":
+            if let value = message["color"] as? String { toolbarPreview = Int(value.dropFirst(), radix: 16) }
         case "controls": controlsVisible = message["visible"] as? Bool ?? false
         case "chapter": jump(model.currentIndex + (message["direction"] as? Int ?? 0), at: (message["fromEnd"] as? Bool) == true ? -1 : 0)
         case "prepare":
@@ -561,48 +702,84 @@ struct ReaderView: View {
         }
     }
 
-    var body: some View {
-        let paper = color("background", fallback: dark ? 0x202B24 : 0xF8F4E9)
-        let ink = color("ink", fallback: dark ? 0xF2E8D5 : 0x25322C)
-        ZStack(alignment: .top) {
-            if model.chapterLoading {
-                ProgressView("加载正文…").frame(maxWidth:.infinity,maxHeight:.infinity)
-            } else if let error = model.readerError {
-                VStack(spacing:16) { Text(error); Button("重试") { model.retryChapter() } }
-                    .frame(maxWidth:.infinity,maxHeight:.infinity)
-            } else if let chapter = chapter {
-                ReaderPage(chapterID:chapter.id, title:chapter.title, text:chapter.content,
-                           index:model.currentIndex, total:model.chapters.count, anchor:offset(for:chapter.id),
-                           dark:colorScheme == .dark, fontScale:UIFontMetrics.default.scaledValue(for:17,
-                               compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(sizeCategory))) / 17,
-                           settings:effectiveSettings, controlsVisible:controlsVisible, onEvent:event, onReady:{ browser = $0 })
-            } else {
-                ProgressView().frame(maxWidth:.infinity,maxHeight:.infinity)
+    private func lightSurface(_ rgb: Int) -> Bool {
+        func linear(_ shift: Int) -> Double {
+            let value = Double((rgb >> shift) & 255) / 255
+            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return linear(16) * 0.2126 + linear(8) * 0.7152 + linear(0) * 0.0722 > 0.179
+    }
+
+    private var readerToolbar: some View {
+        HStack(spacing: 0) {
+            Button { model.closeBook() } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+                .accessibilityLabel("返回")
+            Text(book.title).font(ReaderArtwork.heading(.headline, size: 17)).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            barButton("目录") { showCatalog = true }.disabled(model.chapters.isEmpty)
+            if book.source == .online {
+                barButton("换源") { showSourceSwitch = true }.disabled(model.chapterLoading)
             }
-            if controlsVisible || model.readerError != nil || (!model.chapterLoading && chapter == nil) {
-                HStack(spacing: 14) {
-                    Button { model.closeBook() } label: { Image(systemName:"chevron.left").frame(minWidth:32,minHeight:44) }
-                        .accessibilityLabel("返回")
-                    Text(book.title).font(ReaderArtwork.heading(.headline, size: 17)).lineLimit(1).frame(maxWidth:.infinity,alignment:.leading)
-                    Button { showCatalog = true } label: { Image(systemName:"list.bullet").frame(minWidth:36,minHeight:44) }
-                        .accessibilityLabel("目录").disabled(model.chapters.isEmpty)
-                    if book.source == .online {
-                        Button { showSourceSwitch = true } label: {
-                            Text("换源").font(.subheadline).frame(minWidth: 42, minHeight: 44)
-                        }.disabled(model.chapterLoading)
-                    }
-                    Button { browser?.evaluateJavaScript("window.reader.openSettings()") } label: {
-                        Image(systemName:"textformat.size").frame(minWidth:36,minHeight:44)
-                    }.accessibilityLabel("排版").disabled(browser == nil || model.chapterLoading)
+            barButton("排版") { browser?.evaluateJavaScript("window.reader.openSettings()") }
+                .disabled(browser == nil || model.chapterLoading)
+        }
+        .padding(.horizontal, 4)
+        .disabled(settingsOpen)
+    }
+
+    private func barButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.subheadline).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 3).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+    }
+
+    var body: some View {
+        let paperRGB = colorValue("background", fallback: dark ? 0x202B24 : 0xF8F4E9)
+        let paper = rawShelfColor(paperRGB)
+        let ink = rawShelfColor(colorValue("ink", fallback: dark ? 0xF2E8D5 : 0x25322C))
+        let toolbarRGB = toolbarPreview ?? colorValue("toolbar", fallback: dark ? 0x303744 : 0xE9DFD2)
+        let showBars = controlsVisible || model.readerError != nil || (!model.chapterLoading && chapter == nil)
+        let barSurface = showBars ? toolbarRGB : paperRGB
+        GeometryReader { viewport in
+            ZStack(alignment: .top) {
+                if model.chapterLoading || !settingsLoaded {
+                    ProgressView("加载正文…").frame(maxWidth:.infinity,maxHeight:.infinity)
+                } else if let error = model.readerError {
+                    VStack(spacing:16) { Text(error); Button("重试") { model.retryChapter() } }
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                } else if let chapter = chapter {
+                    ReaderPage(chapterID:chapter.id, title:chapter.title, text:chapter.content,
+                               index:model.currentIndex, total:model.chapters.count, anchor:offset(for:chapter.id),
+                               dark:appDark, fontScale:UIFontMetrics.default.scaledValue(for:17,
+                                   compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(sizeCategory))) / 17,
+                               settings:effectiveSettings, controlsVisible:controlsVisible, onEvent:event, onReady:{ browser = $0 })
+                        .padding(.bottom, -min(12, max(0, viewport.safeAreaInsets.bottom - 18)))
+                } else {
+                    ProgressView().frame(maxWidth:.infinity,maxHeight:.infinity)
                 }
-                .padding(.horizontal, 12)
-                .disabled(settingsOpen)
-                .foregroundColor(dark ? rawShelfColor(0xF2E8D5) : rawShelfColor(0x25322C))
-                .background(paper)
+                if showBars {
+                    let ink: Color = lightSurface(toolbarRGB) ? .black : .white
+                    readerToolbar
+                        .foregroundStyle(ink).tint(ink)
+                        .background(rawShelfColor(toolbarRGB), ignoresSafeAreaEdges: [])
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .foregroundColor(ink)
+            .background(paper, ignoresSafeAreaEdges: [])
+        }
+        .background(rawShelfColor(barSurface).ignoresSafeArea())
+        .environment(\.colorScheme, dark ? .dark : .light)
+        .preferredColorScheme(lightSurface(barSurface) ? .light : .dark)
+        .onAppear {
+            model.store.readerValue(key: "reader.settings") { value in
+                DispatchQueue.main.async {
+                    if let value { settings = value }
+                    settingsLoaded = true
+                }
             }
         }
-        .foregroundColor(ink)
-        .background(paper.ignoresSafeArea())
         .sheet(isPresented:$showCatalog) {
             ReaderCatalogSheet(model:model, onSelect: { jump($0, at:0) }).presentationDetents([.medium,.large])
         }
@@ -624,22 +801,28 @@ struct ReaderCatalogSheet: View {
     @State private var visibleIndex = 0
 
     var body: some View {
+        let chapters = model.chapters
+        let cachedIds = model.cachedChapterIds
         NavigationStack {
             ScrollViewReader { scroll in
                 HStack(spacing: 0) {
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(model.chapters.indices, id: \.self) { index in
+                            ForEach(chapters.indices, id: \.self) { index in
                                 Button {
                                     onSelect(index)
                                     dismiss()
                                 } label: {
                                     HStack {
-                                        Text(model.chapters[index].title)
+                                        Text(chapters[index].title)
                                             .foregroundColor(index == model.currentIndex ? .accentColor : .primary)
                                             .fontWeight(index == model.currentIndex ? .bold : .regular)
                                         Spacer()
-                                        if index == model.currentIndex { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                                        if cachedIds?.contains(chapters[index].id) == false {
+                                            Image(systemName: "icloud.and.arrow.down").font(.body)
+                                                .foregroundStyle(.secondary)
+                                                .accessibilityLabel("未缓存")
+                                        }
                                     }.frame(minHeight: 44).padding(.leading, 18).contentShape(Rectangle())
                                 }.buttonStyle(.plain)
                                 .id(index)
@@ -654,8 +837,8 @@ struct ReaderCatalogSheet: View {
                                 visibleIndex = visible
                             }
                         }
-                    if model.chapters.count > 1 {
-                        let last = model.chapters.count - 1
+                    if chapters.count > 1 {
+                        let last = chapters.count - 1
                         let index = min(visibleIndex, last)
                         CatalogScrollbar(index: index, last: last) { target in
                             visibleIndex = target
@@ -671,6 +854,8 @@ struct ReaderCatalogSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
         }
+        .onAppear { model.store.setReaderCatalogOpen(open: true) }
+        .onDisappear { model.store.setReaderCatalogOpen(open: false) }
     }
 }
 
@@ -721,6 +906,9 @@ private struct ReaderSourceSwitchView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var state: SourceSwitchState?
 
+    @State private var pending: SourceMatch?
+    @State private var switchPreview = ""
+    @State private var confirmSwitch = false
     var body: some View {
         NavigationStack {
             List {
@@ -739,7 +927,9 @@ private struct ReaderSourceSwitchView: View {
                                     .font(.footnote).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("切换") { model.store.switchToSource(match: match, chapter: model.chapter, onSwitched: onSwitch) }
+                            Button("切换") { model.store.previewSourceSwitch(match: match, chapter: model.chapter) { message in
+                                if let message { pending = match; switchPreview = message; confirmSwitch = true }
+                            } }
                                 .buttonStyle(.bordered).disabled(state.switching)
                         }
                     }
@@ -754,6 +944,10 @@ private struct ReaderSourceSwitchView: View {
         }
         .onAppear { model.store.findSourceMatches(book: book, onChange: { state = $0 }) }
         .interactiveDismissDisabled(state?.switching == true)
+        .alert("确认更换书源", isPresented: $confirmSwitch) {
+            Button("取消", role: .cancel) { pending = nil }
+            Button("确认切换") { if let pending { model.store.switchToSource(match: pending, chapter: model.chapter, onSwitched: onSwitch) }; pending = nil }
+        } message: { Text(switchPreview) }
     }
 }
 
@@ -767,6 +961,11 @@ struct ContentView_Previews: PreviewProvider {
 private struct DiscoveryView: View {
     @ObservedObject var model: AppModel
     @Environment(\.colorScheme) private var scheme
+    @State private var loginForm: SourceLoginForm?
+    @State private var showLogin = false
+    @State private var diagnostic = ""
+    @State private var showDiagnostic = false
+    @State private var checking = false
     @State private var expandedSource: String?
     @State private var showCategory = false
     @State private var showImport = false
@@ -797,6 +996,18 @@ private struct DiscoveryView: View {
                     }
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Menu {
+                            Button("运行诊断") { model.store.sourceDiagnostics { diagnostic = $0; showDiagnostic = true } }
+                            Button("检查书源") {
+                                checking = true; diagnostic = "正在检查发现或搜索、详情、目录和正文…"; showDiagnostic = true
+                                model.store.checkSources(urls: state.sources.filter { $0.enabled }.map { $0.bookSourceUrl }) { diagnostic = $0; checking = false }
+                            }.disabled(checking)
+                            if let editingSource {
+                                Button("登录与书源设置") {
+                                    model.store.sourceLoginForm(url: editingSource.bookSourceUrl) { form, error in
+                                        if let form { loginForm = form; showLogin = true } else { diagnostic = error ?? "无法读取登录设置"; showDiagnostic = true }
+                                    }
+                                }
+                            }
                             Button("新建书源") {
                                 editor = SourceEditorSession(draft: BookSourceEditor.shared.empty(), originalUrl: nil)
                             }
@@ -829,6 +1040,12 @@ private struct DiscoveryView: View {
         .navigationDestination(isPresented: $showCategory) { DiscoveryCategoryView(model: model) }
         .onChange(of: showCategory) { open in if !open { model.store.backToCategories() } }
         .sheet(item: $editor) { session in SourceEditorView(store: model.store, session: session) }
+        .sheet(isPresented: $showLogin) { if let loginForm { SourceLoginSheet(form: loginForm, store: model.store) } }
+        .sheet(isPresented: $showDiagnostic, onDismiss: { model.store.cancelSourceCheck(); checking = false }) {
+            NavigationStack { ScrollView { Text(diagnostic).font(.body).frame(maxWidth: .infinity, alignment: .leading).padding() }
+                .navigationTitle("书源诊断").toolbar { ToolbarItem(placement: .confirmationAction) { Button(checking ? "停止检查" : "完成") { model.store.cancelSourceCheck(); checking = false; showDiagnostic = false } } }
+            }
+        }
         .sheet(isPresented: $showImport) {
             SourceImportDialog(store: model.store)
                 .presentationDetents([.height(300), .medium]).presentationDragIndicator(.visible)
@@ -860,6 +1077,7 @@ private struct DiscoveryView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         Button {
                             expandedSource = isOpen ? nil : source.bookSourceUrl
+                            if !isOpen { model.store.prepareCategoryOptions(url: source.bookSourceUrl) }
                         } label: {
                             HStack {
                                 let plant = isOpen ? 0 : 1
@@ -882,6 +1100,10 @@ private struct DiscoveryView: View {
                         }.buttonStyle(.plain).accessibilityValue(isOpen ? "已展开" : "已收起")
                         if isOpen {
                             let options = state.categoryOptions(source: source)
+                            if options.isLoading { ProgressView("正在读取分类…").padding(12) }
+                            if options.canRetry {
+                                Button("重试分类") { model.store.prepareCategoryOptions(url: source.bookSourceUrl) }.padding(12)
+                            }
                             if let notice = options.notice {
                                 Text(notice).font(.footnote).foregroundStyle(.secondary)
                                     .padding(12)
@@ -1259,11 +1481,15 @@ private struct SourceImportDialog: View {
     @State private var working = false
     @State private var errorMessage: String?
     @FocusState private var editingInput: Bool
+    @State private var preview: SourceImportPreview?
+    @State private var selected: Set<Int32> = []
+    @State private var replaceExisting = true
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("导入书源").font(.headline).accessibilityAddTraits(.isHeader)
+                if preview == nil {
                 HStack(alignment: .top) {
                     ZStack(alignment: .topLeading) {
                         TextEditor(text: $input)
@@ -1299,15 +1525,26 @@ private struct SourceImportDialog: View {
                 if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button("填入推荐地址") { input = SourceImportDefaults.shared.url }.disabled(working)
                 }
-                if working { ProgressView("正在导入…") }
+                } else if let preview {
+                    Text("可导入 \(preview.validCount) 个 · 更新 \(preview.updateCount) 个 · 跳过 \(preview.invalidCount) 项").font(.footnote)
+                    Toggle("更新已有书源", isOn: $replaceExisting)
+                    ForEach(preview.items, id: \.index) { item in
+                        Toggle(isOn: Binding(get: { selected.contains(item.index) && (replaceExisting || !item.existing) }, set: { value in
+                            if value { selected.insert(item.index) } else { selected.remove(item.index) }
+                        })) { VStack(alignment: .leading) { Text(item.name); Text(item.status).font(.caption).foregroundStyle(.secondary) } }
+                        .disabled(!item.valid || (!replaceExisting && item.existing) || working)
+                    }
+                    Button("重新选择") { self.preview = nil }
+                }
+                if working { ProgressView("正在处理…") }
                 if let errorMessage {
                     Text(errorMessage).font(.footnote).foregroundStyle(.red).lineLimit(5)
                 }
                 HStack {
                     Spacer()
                     Button("取消") { dismiss() }.disabled(working)
-                    Button("导入") { submit(input) }.buttonStyle(.borderedProminent)
-                        .disabled(working || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button(preview == nil ? "检查并选择" : "导入所选") { if preview == nil { submit(input) } else { confirmImport() } }.buttonStyle(.borderedProminent)
+                        .disabled(working || (preview == nil ? input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : !(preview?.items.contains(where: { $0.valid && selected.contains($0.index) && (replaceExisting || !$0.existing) }) ?? false)))
                 }
             }.padding(22)
         }
@@ -1340,13 +1577,152 @@ private struct SourceImportDialog: View {
         working = true
         editingInput = false
         errorMessage = nil
-        store.importSources(json: json) { error in
+        store.previewSourceImport(input: json) { result, error in
             DispatchQueue.main.async {
-                working = false
-                if let error { errorMessage = error } else {
-                    dismiss()
+                working = false; errorMessage = error; preview = result
+                selected = Set(result?.items.filter { $0.valid }.map { $0.index } ?? [])
+            }
+        }
+    }
+    private func confirmImport() {
+        guard let preview else { return }
+        working = true
+        store.importSourceSelection(preview: preview, indices: selected.map { KotlinInt(int: $0) }, replaceExisting: replaceExisting) { error in
+            DispatchQueue.main.async { working = false; errorMessage = error; if error == nil { dismiss() } }
+        }
+    }
+
+}
+
+
+private struct LibraryBackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var text: String
+    init(text: String) { self.text = text }
+    init(configuration: ReadConfiguration) throws { text = String(decoding: configuration.file.regularFileContents ?? Data(), as: UTF8.self) }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: Data(text.utf8)) }
+}
+
+private struct LibraryToolsSheet: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var exporting = false
+    @State private var importing = false
+    @State private var backup = ""
+    @State private var restore: String?
+    @State private var showRestore = false
+    @State private var clearId: String?
+    @State private var showClear = false
+    @State private var notice: String?
+    @State private var url = ""
+    @State private var user = ""
+    @State private var password = ""
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let state = model.libraryState {
+                    Section {
+                        if state.busy { ProgressView() }
+                        Text(notice ?? state.message).font(.footnote)
+                        if !state.queued.isEmpty {
+                            Button(state.downloading ? "暂停下载" : "继续下载") {
+                                if state.downloading { model.store.pauseDownloads() } else { model.store.resumeDownloads() }
+                            }
+                        }
+                        ForEach(state.books, id: \.bookId) { item in
+                            VStack(alignment: .leading) {
+                                Text(item.title)
+                                Text("\(item.cached)/\(item.chapters) 章 · \(item.characters / 1024) 千字").font(.caption).foregroundStyle(.secondary)
+                                if !item.local {
+                                    HStack {
+                                        Button(state.queued.contains(item.bookId) ? "移出队列" : "下载全书") {
+                                            if state.queued.contains(item.bookId) { model.store.removeDownload(bookId: item.bookId) }
+                                            else { model.store.downloadBook(bookId: item.bookId) }
+                                        }.buttonStyle(.borderless)
+                                        Spacer()
+                                        Button("清理正文") { clearId = item.bookId; showClear = true }
+                                            .buttonStyle(.borderless).disabled(state.queued.contains(item.bookId))
+                                    }
+                                }
+                            }
+                        }
+                    } header: { Text("下载和缓存") }
+                    Section {
+                        Text("包含书籍、正文、书源和阅读记录。单独保存的登录信息和 Cookie 不导出。").font(.footnote)
+                        Button("导出备份") { model.store.exportBackup { json in DispatchQueue.main.async { backup = json; exporting = true } } }
+                        Button("合并恢复") { importing = true }
+                    } header: { Text("本地备份") }
+                    .disabled(state.busy)
+                    Section {
+                        TextField("HTTPS 备份文件完整地址", text: $url).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        TextField("用户名", text: $user).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        SecureField("密码", text: $password)
+                        Button("上传并更新远端备份") { model.store.uploadBackup(url: url, user: user, password: password) }
+                        Button("从远端合并恢复") { model.store.downloadBackup(url: url, user: user, password: password) }
+                    } header: { Text("WebDAV") }
+                    .disabled(state.busy)
+                }
+            }
+            .navigationTitle("下载、缓存与备份")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .onAppear { model.store.reloadLibraryTools() }
+        }
+        .fileExporter(isPresented: $exporting, document: LibraryBackupDocument(text: backup), contentType: .json, defaultFilename: "kmpRead-backup") { result in
+            if case .failure(let error) = result { notice = error.localizedDescription }; backup = ""
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+            switch result {
+            case .failure(let error): notice = error.localizedDescription
+            case .success(let file):
+                Task { @MainActor in
+                    do {
+                        restore = try await Task.detached {
+                            let granted = file.startAccessingSecurityScopedResource()
+                            defer { if granted { file.stopAccessingSecurityScopedResource() } }
+                            return try String(contentsOf: file, encoding: .utf8)
+                        }.value
+                        showRestore = true
+                    } catch { notice = error.localizedDescription }
                 }
             }
         }
+        .alert("合并恢复备份？", isPresented: $showRestore) {
+            Button("取消", role: .cancel) { restore = nil }
+            Button("恢复") { if let restore { model.store.restoreBackup(json: restore) }; restore = nil }
+        } message: { Text("添加备份里的书籍和书源，已有书籍及进度保留。") }
+        .alert("清理已下载正文？", isPresented: $showClear) {
+            Button("取消", role: .cancel) {}
+            Button("清理", role: .destructive) { if let clearId { model.store.clearCache(bookId: clearId) } }
+        } message: { Text("再次阅读需要网络。目录和进度保留。") }
+    }
+}
+
+private struct SourceLoginSheet: View {
+    let form: SourceLoginForm
+    let store: IosBookStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var values: [String: String] = [:]
+    @State private var working = false
+    @State private var status = ""
+    var body: some View {
+        NavigationStack {
+            Form {
+                ForEach(Array(form.fields.enumerated()), id: \.offset) { _, field in
+                    if field.type == "button" { Button(field.name) { submit(field.action) }.disabled(working) }
+                    else if field.type == "password" { SecureField(field.name, text: binding(field.name)).disabled(working) }
+                    else { TextField(field.name, text: binding(field.name)).autocorrectionDisabled().textInputAutocapitalization(.never).disabled(working) }
+                }
+                if working { ProgressView() }
+                Text(status).font(.footnote)
+                Button(form.fields.isEmpty ? "打开网页登录" : "保存并登录") { submit("") }.disabled(working)
+            }
+            .navigationTitle(form.sourceName)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }.onDisappear { store.cancelSourceLogin() }
+    }
+    private func binding(_ key: String) -> Binding<String> { Binding(get: { values[key] ?? "" }, set: { values[key] = $0 }) }
+    private func submit(_ action: String) {
+        working = true; status = "正在处理…"
+        store.loginSource(url: form.sourceUrl, values: values, action: action) { result in DispatchQueue.main.async { working = false; status = result } }
     }
 }

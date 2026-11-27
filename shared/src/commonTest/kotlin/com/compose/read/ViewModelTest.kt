@@ -35,6 +35,19 @@ class ViewModelTest {
     }
 
     @Test
+    fun givenTwoBooks_whenDeletingOne_thenOnlyThatBookLeavesTheShelf() = runTest {
+        val viewModel = BookshelfViewModel(repository(), backgroundScope)
+        runCurrent()
+        val (removed, kept) = viewModel.currentState().books
+
+        viewModel.deleteBook(removed.id)
+        runCurrent()
+
+        assertEquals(listOf(kept), viewModel.currentState().books)
+        assertEquals(null, viewModel.currentState().errorMessage)
+    }
+
+    @Test
     fun givenRefreshingBookshelf_whenCacheEmitsAndRefreshTapped_thenKeepsLoadingAndRunsOnce() = runTest {
         val completion = CompletableDeferred<Boolean>()
         var refreshCount = 0

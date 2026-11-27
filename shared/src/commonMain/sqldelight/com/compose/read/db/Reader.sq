@@ -58,6 +58,10 @@ SELECT * FROM chapter WHERE book_id = ? ORDER BY `index`;
 selectChapterDirectory:
 SELECT id, book_id, `index`, title, url FROM chapter WHERE book_id = ? ORDER BY `index`;
 
+selectCachedChapterIds:
+SELECT id FROM chapter WHERE book_id = :bookId
+AND ((SELECT source FROM book WHERE id = :bookId) = 'LOCAL' OR content <> '');
+
 selectNextChapterUrl:
 SELECT url FROM chapter WHERE book_id = ? AND `index` > ? ORDER BY `index` LIMIT 1;
 
@@ -116,3 +120,39 @@ INSERT OR REPLACE INTO book_source(source_url, name, definition) VALUES (?, ?, ?
 
 deleteBookSource:
 DELETE FROM book_source WHERE source_url = ?;
+
+CREATE TABLE reader_state (
+    key TEXT NOT NULL PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+selectReaderState:
+SELECT value FROM reader_state WHERE key = ?;
+
+putReaderState:
+INSERT OR REPLACE INTO reader_state(key, value) VALUES (?, ?);
+
+deleteReaderState:
+DELETE FROM reader_state WHERE key = ?;
+
+allReaderState:
+SELECT * FROM reader_state;
+
+selectAllEditions:
+SELECT * FROM book;
+
+clearOnlineBookCache:
+UPDATE chapter SET content = '' WHERE book_id = ? AND book_id IN (SELECT id FROM book WHERE source = 'ONLINE');
+
+deleteChapterById:
+DELETE FROM chapter WHERE id = ?;
+
+updateChapterMetadata:
+UPDATE chapter SET `index` = ?, title = ?, url = ? WHERE id = ?;
+
+selectChapterCacheMetadata:
+SELECT id, `index`, title, url, length(content) AS content_length FROM chapter WHERE book_id = ? ORDER BY `index`;
+
+deleteChapterStatesByBook:
+DELETE FROM reader_state WHERE EXISTS (SELECT 1 FROM chapter WHERE book_id = ? AND
+    (reader_state.key = 'chapter.variables:' || id OR reader_state.key = 'chapter.context:' || id));

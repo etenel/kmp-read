@@ -58,7 +58,7 @@ internal suspend fun importTxtDocument(
     val name = knownName ?: resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
         if (it.moveToFirst()) it.getString(0) else null
     } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "本地书籍"
-    require(name.endsWith(".txt", ignoreCase = true) || resolver.getType(uri) == "text/plain") { "请选择 TXT 文本文件" }
+    require(name.endsWith(".txt", true) || name.endsWith(".epub", true) || resolver.getType(uri) == "text/plain") { "请选择 TXT 或 EPUB 文件" }
     val context = currentCoroutineContext()
     val data = resolver.openInputStream(uri)?.use { input ->
         val output = ByteArrayOutputStream()
@@ -67,11 +67,13 @@ internal suspend fun importTxtDocument(
             context.ensureActive()
             val n = input.read(buffer)
             if (n < 0) break
+            require(output.size() + n <= 80 * 1024 * 1024) { "文件超过 80MB" }
             output.write(buffer, 0, n)
         }
         output.toByteArray()
     } ?: error("无法打开文件")
-    repository.importLocalTxt(decodeTxt(data), name.substringBeforeLast('.').ifBlank { name })
+    if (name.endsWith(".epub", true)) repository.importLocalEpub(data, name.substringBeforeLast('.'))
+    else repository.importLocalTxt(decodeTxt(data), name.substringBeforeLast('.').ifBlank { name })
 }
 
 internal fun decodeTxt(data: ByteArray): String {

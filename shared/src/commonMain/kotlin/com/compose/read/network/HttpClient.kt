@@ -22,7 +22,6 @@ internal fun HttpClientConfig<*>.configureSourceHttpClient() {
         connectTimeoutMillis = 15_000
         socketTimeoutMillis = 30_000
     }
-    install(HttpCookies)
 }
 
 private const val legacyUrlMarker = "#kmpread-legacy-bytes"

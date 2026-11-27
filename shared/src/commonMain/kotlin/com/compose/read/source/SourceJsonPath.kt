@@ -56,6 +56,12 @@ internal object SourceJsonPath {
     private sealed interface Selector {
         fun addMatches(node: JsonElement, results: MutableList<JsonElement>)
 
+        class Filter(private val predicate: (JsonElement) -> Boolean) : Selector {
+            override fun addMatches(node: JsonElement, results: MutableList<JsonElement>) {
+                children(node).filterTo(results, predicate)
+            }
+        }
+
         data object Wildcard : Selector {
             override fun addMatches(node: JsonElement, results: MutableList<JsonElement>) {
                 results.addAll(children(node))
@@ -136,7 +142,7 @@ internal object SourceJsonPath {
                 val result = when (val char = peek()) {
                     '"', '\'' -> Selector.Name(quoted(char))
                     '*' -> { index++; Selector.Wildcard }
-                    '?' -> throw IllegalArgumentException("暂不支持 JSONPath 过滤表达式，请用属性、通配符或切片")
+                    '?' -> filter()
                     else -> arraySelector()
                 }
                 selectors.add(result)
@@ -144,6 +150,24 @@ internal object SourceJsonPath {
             } while (consume(','))
             if (!consume(']')) invalid()
             return selectors
+        }
+
+        private fun filter(): Selector {
+            index++
+            if (!consume('(')) invalid()
+            val start = index
+            var depth = 1
+            var quote: Char? = null
+            var escaped = false
+            while (index < path.length) {
+                val c = path[index++]
+                if (escaped) { escaped = false; continue }
+                if (quote != null) { if (c == '\\') escaped = true else if (c == quote) quote = null; continue }
+                if (c == '\'' || c == '"' || c == '/') { quote = c; continue }
+                if (c == '(') depth++
+                if (c == ')' && --depth == 0) return Selector.Filter(SourceJsonFilter.compile(path.substring(start, index - 1)))
+            }
+            invalid()
         }
 
         private fun quoted(quote: Char): String {

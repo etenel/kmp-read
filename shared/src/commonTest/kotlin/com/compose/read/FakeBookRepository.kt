@@ -32,6 +32,9 @@ class FakeBookRepository(
 
     override fun observeBooks(): Flow<List<Book>> = books
 
+    override fun observeCachedChapterIds(bookId: String): Flow<Set<String>> =
+        kotlinx.coroutines.flow.flowOf(chapters[bookId].orEmpty().filter { it.content.isNotEmpty() }.map { it.id }.toSet())
+
     override suspend fun getBooks(): List<Book> = books.value
 
     override suspend fun getChapters(bookId: String): List<Chapter> =

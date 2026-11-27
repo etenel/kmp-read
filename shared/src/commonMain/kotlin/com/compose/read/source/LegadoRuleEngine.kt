@@ -27,6 +27,7 @@ class LegadoRuleEngine {
     internal fun input(html: String, baseUrl: String): RuleInput = RuleInput(baseUrl) { html }
 
     internal fun elements(input: RuleInput, rule: String): List<RuleInput> {
+        if (input.session != null && SourceRuleSession.needsEvaluation(rule)) return input.session.elements(input, rule)
         if (rule.isBlank()) return emptyList()
         val replacement = input.rules.replacement(rule)
         if (replacement.selector.isBlank()) return emptyList()
@@ -36,30 +37,64 @@ class LegadoRuleEngine {
             }.mapNotNull { value ->
                 if (replacement.hasPattern) {
                     replacement.apply(value.sourceJsonText()).takeIf(String::isNotBlank)?.let(input::withText)
-                } else RuleInput(input.baseUrl, jsonValue = value, rules = input.rules, readHtml = value::sourceJsonText)
+                } else RuleInput(input.baseUrl, jsonValue = value, rules = input.rules, session = input.session, readHtml = value::sourceJsonText)
             }
         }
         val nodes = evaluateRule(input, replacement.selector.trim(), allowExtraction = false) { matches, _ -> matches }
         return nodes.mapNotNull { node ->
             if (replacement.hasPattern) {
                 replacement.apply(node.outerHtml()).takeIf(String::isNotBlank)?.let(input::withText)
-            } else RuleInput(input.baseUrl, root = node, rules = input.rules, readHtml = node::outerHtml)
+            } else RuleInput(input.baseUrl, root = node, rules = input.rules, session = input.session, readHtml = node::outerHtml)
         }
     }
 
     internal fun texts(input: RuleInput, rule: String, forUrl: Boolean = false): List<String> {
+        if (input.session != null && SourceRuleSession.needsEvaluation(rule)) {
+            val value = input.session.evaluate(input, rule, forUrl = forUrl, stringList = true)
+            return (if (value is kotlinx.serialization.json.JsonArray) value.map { it.sourceString() } else listOf(value.sourceString())).filter(String::isNotBlank)
+        }
+        literalField(input, rule, forUrl)?.let { return listOf(it).filter(String::isNotBlank) }
         val replacement = input.rules.replacement(rule)
         if (replacement.usesRawInput) return replacement.apply(input.html).lines().filter(String::isNotBlank)
         return values(input, replacement.selector, Output.TEXT, forUrl).map(replacement::apply).filter(String::isNotBlank)
     }
 
     internal fun text(input: RuleInput, rule: String, forUrl: Boolean = false): String {
+        if (input.session != null && SourceRuleSession.needsEvaluation(rule)) return input.session.text(input, rule, forUrl)
+        literalField(input, rule, forUrl)?.let { return it }
         val replacement = input.rules.replacement(rule)
         if (replacement.usesRawInput) return replacement.apply(input.html)
-        return replacement.apply(values(input, replacement.selector, Output.TEXT, forUrl).joinToString("\n"))
+        val matches = values(input, replacement.selector, Output.TEXT, forUrl)
+        // Legado getString(isUrl=true) uses one matching link; getStringList keeps all matches.
+        return replacement.apply(if (forUrl) matches.firstOrNull().orEmpty() else matches.joinToString("\n"))
+    }
+
+    private fun literalField(input: RuleInput, rule: String, forUrl: Boolean): String? {
+        val trimmed = rule.trim()
+        if (trimmed.startsWith("@js:", true)) return ruleStringLiteral(trimmed.drop(4).trim())
+        if (trimmed.startsWith("<js>", true) && trimmed.endsWith("</js>", true)) {
+            return ruleStringLiteral(trimmed.drop(4).dropLast(5).trim())
+        }
+        if ("{{" !in rule || "##" in rule) return null
+        val matches = htmlFieldTemplate.findAll(rule).toList()
+        if (matches.isEmpty() || "{{" in htmlFieldTemplate.replace(rule, "")) return null
+        val parts = matches.map { match ->
+            val expression = match.groupValues[1].trim()
+            val literal = ruleStringLiteral(expression)
+            when {
+                literal != null -> literal
+                expression.startsWith("@@") -> values(input, expression.drop(2), Output.TEXT, forUrl).joinToString("\n")
+                else -> return null
+            }
+        }.iterator()
+        return htmlFieldTemplate.replace(rule) { parts.next() }
     }
 
     internal fun content(input: RuleInput, rule: String): String {
+        if (input.session != null && SourceRuleSession.needsEvaluation(rule)) {
+            val value = input.session.evaluate(input, rule, content = true).sourceString()
+            return if (SourceRuleSession.endsWithScript(rule) && htmlInJson.containsMatchIn(value)) paragraphText(Ksoup.parseBodyFragment(value, input.baseUrl).body()) else value.trim()
+        }
         val replacement = input.rules.replacement(rule)
         if (replacement.usesRawInput) {
             return paragraphText(Ksoup.parseBodyFragment(replacement.apply(input.html), input.baseUrl).body())
@@ -264,7 +299,10 @@ class LegadoRuleEngine {
         val selector = indexed.selector
         val elements = when {
             selector.isEmpty() || selector == "children" -> root.children().toList()
-            selector.startsWith("class.") -> root.getElementsByClass(selector.substring(6)).toList()
+            selector.startsWith("class.") -> {
+                val classes = selector.substring(6).trim().split(classWhitespace)
+                root.getElementsByClass(classes.first()).filter { node -> classes.drop(1).all(node::hasClass) }
+            }
             selector.startsWith("tag.") -> root.getElementsByTag(selector.substring(4)).toList()
             selector.startsWith("id.") -> root.getAllElements().filter { it.id() == selector.substring(3) }
             selector.startsWith("text.") -> root.getAllElements()
@@ -299,6 +337,9 @@ class LegadoRuleEngine {
         return text.toString().replace('\u00a0', ' ').lines().map(String::trim)
             .filter { it.isNotEmpty() }.joinToString("\n")
     }
+
+    private val classWhitespace = Regex("\\s+")
+    private val htmlFieldTemplate = Regex("""\{\{([^{}]*)\}\}""")
 
     private enum class Output { TEXT, CONTENT }
 
@@ -461,9 +502,10 @@ class LegadoRuleEngine {
 /** A page or matched fragment. It lives only for the current source operation. */
 internal class RuleInput(
     val baseUrl: String, val root: Element? = null, jsonValue: JsonElement? = null,
-    val rules: LegadoRuleEngine.PageRules = LegadoRuleEngine.PageRules(), readHtml: () -> String,
+    val rules: LegadoRuleEngine.PageRules = LegadoRuleEngine.PageRules(), val session: SourceRuleSession? = null, readHtml: () -> String,
 ) {
-    fun withText(text: String): RuleInput = RuleInput(baseUrl, rules = rules) { text }
+    fun withText(text: String): RuleInput = RuleInput(baseUrl, rules = rules, session = session) { text }
+    fun withSession(session: SourceRuleSession?): RuleInput = RuleInput(baseUrl, root, json, rules, session) { html }
 
     val html: String by lazy(LazyThreadSafetyMode.NONE, readHtml)
     val json: JsonElement? by lazy(LazyThreadSafetyMode.NONE) {

@@ -32,7 +32,7 @@ internal class ReaderChapterLoader(
 
     fun cached(id: String): Chapter? = cached[id]
 
-    suspend fun load(entry: Chapter): Chapter {
+    suspend fun load(entry: Chapter, background: Boolean = false): Chapter {
         if (entry.id !in window) throw CancellationException("Chapter no longer in the reader window")
         cached[entry.id]?.let { return it }
         if (entry.content.isNotEmpty()) {
@@ -40,7 +40,7 @@ internal class ReaderChapterLoader(
             return entry
         }
         val request = pending.getOrPut(entry.id) {
-            scope.async(start = CoroutineStart.LAZY) {
+            scope.async(context = if (background) com.compose.read.source.SourceRequestPriority.Background else kotlin.coroutines.EmptyCoroutineContext, start = CoroutineStart.LAZY) {
                 try {
                     val chapter = repository.getChapter(entry.id)
                         ?.takeIf { it.id == entry.id && it.bookId == entry.bookId }
@@ -67,7 +67,7 @@ internal class ReaderChapterLoader(
         prefetchJob = scope.launch {
             for (chapter in next) {
                 try {
-                    load(chapter)
+                    load(chapter, background = true)
                 } catch (cancelled: CancellationException) {
                     currentCoroutineContext().ensureActive()
                     // A single repository request can also cancel independently.

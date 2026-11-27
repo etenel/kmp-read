@@ -1,0 +1,4 @@
+package = com.compose.read.quickjs
+headers = reader_quickjs.h
+headerFilter = reader_quickjs.h
+staticLibraries = libreaderquickjs.a

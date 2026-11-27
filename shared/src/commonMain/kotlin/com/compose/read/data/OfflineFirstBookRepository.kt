@@ -1,4 +1,8 @@
 package com.compose.read.data
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
@@ -35,7 +39,92 @@ class OfflineFirstBookRepository(
     private val sourceClient: LegadoSourceClient = LegadoSourceClient(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : BookRepository {
+    private val chapterLocks = List(64) { kotlinx.coroutines.sync.Mutex() }
     private val queries = ReaderDatabase(driver).readerQueries
+    init {
+        sourceClient.stateStore = object : com.compose.read.source.SourceStateStore {
+            override fun get(key: String): String? = queries.selectReaderState(key).executeAsOneOrNull()
+            override fun put(key: String, value: String?) {
+                if (value == null) queries.deleteReaderState(key) else queries.putReaderState(key, value)
+            }
+        }
+    }
+
+
+    override suspend fun readerValue(key: String): String? = withContext(ioDispatcher) {
+        require(key.startsWith("reader.")); queries.selectReaderState(key).executeAsOneOrNull()
+    }
+    override suspend fun saveReaderValue(key: String, value: String) = withContext(ioDispatcher) {
+        require(key.startsWith("reader.") && value.length <= 2_000_000)
+        queries.putReaderState(key, value)
+    }
+    override suspend fun importLocalEpub(bytes: ByteArray, title: String): Boolean = withContext(ioDispatcher) {
+        val parsed = com.compose.read.imports.EpubBookParser.parse(bytes, title)
+        queries.transactionWithResult {
+            if (queries.selectBookById(parsed.book.id).executeAsOneOrNull() != null) false
+            else { writeLocalBook(parsed.book, parsed.chapters); true }
+        }
+    }
+    override suspend fun cacheSummary(): List<CacheSummary> = withContext(ioDispatcher) {
+        queries.selectAllEditions().executeAsList().map { book ->
+            val chapters = queries.selectChapterCacheMetadata(book.id).executeAsList()
+            CacheSummary(book.id, book.title, chapters.size, chapters.count { it.content_length > 0 }, chapters.sumOf { it.content_length }, book.source == "LOCAL")
+        }
+    }
+    override suspend fun clearBookCache(bookId: String) = withContext(ioDispatcher) { queries.clearOnlineBookCache(bookId) }
+    override suspend fun downloadBook(bookId: String, onProgress: (DownloadProgress) -> Unit) = withContext(ioDispatcher + com.compose.read.source.SourceRequestPriority.Background) {
+        val chapters = getChapters(bookId)
+        var completed = 0; var failed = 0
+        onProgress(DownloadProgress(0, chapters.size, 0))
+        for (chapter in chapters) {
+            try { if (getChapter(chapter.id)?.content?.isNotBlank() == true) completed++ else failed++ }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { failed++ }
+            onProgress(DownloadProgress(completed, chapters.size, failed))
+        }
+    }
+    private fun backupStateKey(key: String): Boolean = (key.startsWith("reader.") && !key.startsWith("reader.download")) || key.startsWith("book.variables:") || key.startsWith("chapter.variables:") || key.startsWith("chapter.context:")
+
+    override suspend fun exportBackup(): String = withContext(ioDispatcher) {
+        val books = queries.selectAllEditions().executeAsList().map { book ->
+            BackupBook(book.toModel(), queries.selectAllChaptersByBook(book.id).executeAsList().map { it.toModel() }, book.is_on_shelf == 1L)
+        }
+        val states = queries.allReaderState().executeAsList().filter { backupStateKey(it.key) }.associate { it.key to it.value_ }
+        Json.encodeToString(LibraryBackup(books = books, sources = queries.selectBookSources().executeAsList().map { it.definition }, settings = states))
+    }
+    override suspend fun restoreBackup(json: String): Int = withContext(ioDispatcher) {
+        require(json.length <= 100_000_000) { "备份过大" }
+        val backup = Json.decodeFromString<LibraryBackup>(json)
+        require(backup.format == "kmpRead" && backup.version == 1) { "不支持的备份格式" }
+        require(backup.books.map { it.book.id }.distinct().size == backup.books.size) { "备份含重复书籍" }
+        val sources = backup.sources.flatMap(BookSourceParser::parseEntries)
+        backup.books.forEach { item ->
+            require(item.chapters.all { it.bookId == item.book.id } && item.chapters.map { it.id }.distinct().size == item.chapters.size) { "备份章节关系无效" }
+            require(item.book.lastReadChapterId == null || item.chapters.any { it.id == item.book.lastReadChapterId }) { "备份阅读位置无效" }
+        }
+        queries.transactionWithResult {
+            var added = 0
+            sources.forEach { entry -> if (queries.selectBookSource(entry.source.bookSourceUrl).executeAsOneOrNull() == null)
+                queries.insertBookSource(entry.source.bookSourceUrl, entry.source.bookSourceName, entry.definition.toString()) }
+            backup.books.forEach { item ->
+                val book = item.book
+                if (queries.selectBookById(book.id).executeAsOneOrNull() == null) {
+                    if (book.source == BookSource.LOCAL) writeLocalBook(book, item.chapters)
+                    else {
+                        queries.insertOnlineBook(book.id, book.title, book.author, book.coverUrl, book.description, book.lastReadChapterId, book.sourceUrl, book.bookUrl, book.tocUrl, Json.encodeToString(book.tags))
+                        item.chapters.forEach { queries.insertOnlineChapter(it.id, book.id, it.index.toLong(), it.title, it.content, it.url) }
+                        queries.updateLatestChapter(book.latestChapterTitle, book.id)
+                    }
+                    if (!item.onShelf) queries.hideShelfEdition(book.id)
+                    added++
+                }
+            }
+            backup.settings.filterKeys(::backupStateKey).forEach { (key, value) ->
+                if (queries.selectReaderState(key).executeAsOneOrNull() == null) queries.putReaderState(key, value)
+            }
+            added
+        }
+    }
 
     override fun observeBooks(): Flow<List<Book>> =
         queries.selectShelfBooks().asFlow().mapToList(ioDispatcher)
@@ -45,6 +134,11 @@ class OfflineFirstBookRepository(
     override suspend fun getBooks(): List<Book> = withContext(ioDispatcher) {
         queries.selectShelfBooks().executeAsList().map { it.toModel() }
     }
+
+    override fun observeCachedChapterIds(bookId: String): Flow<Set<String>> =
+        queries.selectCachedChapterIds(bookId).asFlow()
+            .map { query -> withContext(ioDispatcher) { query.executeAsList().toSet() } }
+            .distinctUntilChanged()
 
     override suspend fun getChapters(bookId: String): List<Chapter> = withContext(ioDispatcher) {
         val cached = localDirectory(bookId)
@@ -69,22 +163,31 @@ class OfflineFirstBookRepository(
 
     private fun Book.toSourceBook(): SourceBook? {
         if (source != BookSource.ONLINE || sourceUrl == null || bookUrl == null) return null
-        return SourceBook(sourceUrl, bookUrl, title, author, coverUrl, description, tocUrl, tags, latestChapterTitle.orEmpty())
+        return SourceBook(sourceUrl, bookUrl, title, author, coverUrl, description, tocUrl, tags, latestChapterTitle.orEmpty(),
+            queries.selectReaderState("book.variables:$id").executeAsOneOrNull()?.let { Json.decodeFromString<Map<String, String>>(it) }.orEmpty())
     }
 
+    private fun chapterVariables(id: String): Map<String, String> = queries.selectReaderState("chapter.variables:$id").executeAsOneOrNull()
+        ?.let { runCatching { Json.decodeFromString<Map<String, String>>(it) }.getOrNull() }.orEmpty()
+
+    private fun chapterContext(id: String): SourceChapter? = queries.selectReaderState("chapter.context:$id").executeAsOneOrNull()
+        ?.let { runCatching { BookSourceParser.json.decodeFromString<SourceChapter>(it) }.getOrNull() }
+
     override suspend fun getChapter(chapterId: String): Chapter? = withContext(ioDispatcher) {
-        val chapter = queries.selectChapterById(chapterId).executeAsOneOrNull()?.toModel()
-            ?: return@withContext null
-        if (chapter.content.isNotBlank() || chapter.url == null) return@withContext chapter
-        val book = queries.selectBookById(chapter.bookId).executeAsOneOrNull()?.toModel()
-            ?: return@withContext null
-        val source = requireSource(requireNotNull(book.sourceUrl) { "此书没有关联书源，请重新添加" })
-        val nextChapterUrl = queries.selectNextChapterUrl(chapter.bookId, chapter.index.toLong()).executeAsOneOrNull()?.url
-        val content = sourceClient.content(source, chapter.url, nextChapterUrl)
-        check(content.isNotBlank()) { "正文解析为空，请检查书源正文规则" }
-        // 只更新仍存在的章节，避免网络返回时重新创建已删除的书籍内容。
-        queries.updateChapterContent(content, chapter.id)
-        queries.selectChapterById(chapter.id).executeAsOneOrNull()?.toModel()
+        chapterLocks[(chapterId.hashCode() and Int.MAX_VALUE) % chapterLocks.size].withLock {
+            val chapter = queries.selectChapterById(chapterId).executeAsOneOrNull()?.toModel()
+                ?: return@withLock null
+            if (chapter.content.isNotBlank() || chapter.url == null) return@withLock chapter
+            val book = queries.selectBookById(chapter.bookId).executeAsOneOrNull()?.toModel()
+                ?: return@withLock null
+            val source = requireSource(requireNotNull(book.sourceUrl) { "此书没有关联书源，请重新添加" })
+            val nextChapterUrl = queries.selectNextChapterUrl(chapter.bookId, chapter.index.toLong()).executeAsOneOrNull()?.url
+            val content = sourceClient.content(source, chapter.url, nextChapterUrl, book.toSourceBook(), chapterVariables(chapterId), chapter.title, chapter.index, chapterContext(chapterId))
+            check(content.isNotBlank()) { "正文解析为空，请检查书源正文规则" }
+            // 只更新仍存在的章节，避免网络返回时重新创建已删除的书籍内容。
+            queries.updateChapterContent(content, chapter.id)
+            queries.selectChapterById(chapter.id).executeAsOneOrNull()?.toModel()
+    }
     }
 
     override suspend fun getBookSources(): List<LegadoBookSource> = withContext(ioDispatcher) {
@@ -113,7 +216,7 @@ class OfflineFirstBookRepository(
         withContext(ioDispatcher) {
             val source = draft.source()
             val books = if (searchKey == null) {
-                val category = sourceClient.exploreCategories(source).firstOrNull { it.url.isNotBlank() }
+                val category = sourceClient.loadExploreCategories(source).firstOrNull { it.url.isNotBlank() }
                     ?: error("请先填写并启用发现分类")
                 sourceClient.explore(source, category.url)
             } else {
@@ -129,12 +232,50 @@ class OfflineFirstBookRepository(
                 if (readFirstChapter) {
                     val (detail, chapters) = sourceClient.loadBookWithChapters(source, books.first())
                     val first = chapters.first()
-                    val content = sourceClient.content(source, first.url, chapters.getOrNull(1)?.url)
+                    val content = sourceClient.content(source, first.url, chapters.getOrNull(1)?.url, detail, first.variable, chapterContext = first)
                     append("\n\n《${detail.name}》共 ${chapters.size} 章\n${first.title}\n")
                     append(content.take(400))
                 }
             }
         }
+
+    override suspend fun sourceLoginForm(sourceUrl: String) = withContext(ioDispatcher) { sourceClient.loginForm(requireSource(sourceUrl)) }
+    override suspend fun loginSource(sourceUrl: String, values: Map<String, String>, action: String): String = withContext(ioDispatcher) {
+        sourceClient.login(requireSource(sourceUrl), values, action)
+    }
+
+    override suspend fun previewSourceImport(input: String): com.compose.read.source.SourceImportPreview = withContext(ioDispatcher) {
+        val text = if (input.trim().startsWith("https://") || input.trim().startsWith("http://")) sourceClient.downloadSources(input.trim()) else input
+        com.compose.read.source.previewSourceImport(text, queries.selectBookSources().executeAsList().associate { it.source_url to it.definition })
+    }
+
+    override suspend fun sourceDiagnostics(): List<com.compose.read.source.SourceDiagnostic> = withContext(ioDispatcher) {
+        getBookSources().flatMap { sourceClient.diagnostics(it.bookSourceUrl) }
+    }
+
+    override suspend fun checkBookSources(urls: List<String>): List<com.compose.read.source.SourceDiagnostic> = withContext(ioDispatcher) {
+        // Keep validation sequential; normal reading requests retain the remaining connection slots.
+        urls.distinct().map { url ->
+            try {
+                kotlinx.coroutines.withTimeout(60_000) {
+                    val source = requireSource(url)
+                    val category = sourceClient.loadExploreCategories(source).firstOrNull { it.url.isNotBlank() }
+                    val books = if (category != null) sourceClient.explore(source, category.url) else sourceClient.search(source, "三国")
+                    val book = books.firstOrNull() ?: error("列表为空，未验证详情、目录和正文")
+                    val (detail, chapters) = sourceClient.loadBookWithChapters(source, book)
+                    val first = chapters.first()
+                    sourceClient.content(source, first.url, chapters.getOrNull(1)?.url, detail, first.variable, chapterContext = first)
+                }
+                sourceClient.diagnostic(url) ?: error("没有诊断结果")
+            } catch (cancelled: kotlinx.coroutines.TimeoutCancellationException) {
+                com.compose.read.source.SourceDiagnostic(url, requireSource(url).bookSourceName, "检查", 60_000, false, "检查超时")
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                sourceClient.diagnostic(url)?.takeIf { !it.successful }
+                    ?: com.compose.read.source.SourceDiagnostic(url, requireSource(url).bookSourceName, "检查", 0, false, error.message.orEmpty())
+            }
+        }
+    }
 
     override suspend fun importBookSources(json: String): Int = withContext(ioDispatcher) {
         val entries = BookSourceParser.parseEntries(json)
@@ -159,7 +300,7 @@ class OfflineFirstBookRepository(
     }
 
     override suspend fun getExploreCategories(sourceUrl: String): List<ExploreCategory> = withContext(ioDispatcher) {
-        sourceClient.exploreCategories(requireSource(sourceUrl))
+        sourceClient.loadExploreCategories(requireSource(sourceUrl))
     }
 
     override suspend fun searchBooks(sourceUrl: String, key: String, page: Int): List<SourceBook> = withContext(ioDispatcher) {
@@ -197,6 +338,18 @@ class OfflineFirstBookRepository(
         }
     }
 
+    override suspend fun previewSourceSwitch(current: Book, chapter: Chapter?, replacement: SourceBook): String = withContext(ioDispatcher) {
+        require(current.matches(replacement)) { "书名或作者不匹配" }
+        val (detail, chapters) = sourceClient.loadBookWithChapters(requireSource(replacement.sourceUrl), replacement)
+        require(current.matches(detail)) { "详情里的书名或作者不匹配" }
+        check(chapters.isNotEmpty()) { "新书源没有可用目录" }
+        val target = chapters[matchingChapter(chapter, chapters)]
+        val sameNumber = chapter != null && com.compose.read.source.chapterOrdinal(chapter.title)?.let { it == com.compose.read.source.chapterOrdinal(target.title) } == true
+        val sameTitle = chapter?.title?.filter(Char::isLetterOrDigit) == target.title.filter(Char::isLetterOrDigit)
+        val method = if (sameNumber || sameTitle) "已匹配章节标题或章号" else "未找到明确匹配，将按目录位置定位，请确认"
+        "$method\n当前：${chapter?.title ?: "尚未开始"}\n新书源：${target.title}\n切换前会重新验证正文，旧缓存保留。"
+    }
+
     override suspend fun switchBookSource(current: Book, chapter: Chapter?, replacement: SourceBook): Book = withContext(ioDispatcher) {
         require(current.source == BookSource.ONLINE && replacement.sourceUrl != current.sourceUrl && current.matches(replacement)) {
             "请选择这本书的其他书源"
@@ -213,7 +366,7 @@ class OfflineFirstBookRepository(
         val id = onlineBookId(details.sourceUrl, details.bookUrl)
         val targetId = chapterId(id, url)
         val cached = queries.selectChapterById(targetId).executeAsOneOrNull()?.content.orEmpty()
-        val content = cached.ifBlank { sourceClient.content(source, url, chapters.getOrNull(index + 1)?.url) }
+        val content = cached.ifBlank { sourceClient.content(source, url, chapters.getOrNull(index + 1)?.url, details, chapters[index].variable, chapterContext = chapters[index], chapterIndex = index) }
         check(content.isNotBlank()) { "新书源的正文为空，请选择其他书源" }
         queries.transactionWithResult {
             check(queries.selectBookById(current.id).executeAsOneOrNull()?.is_on_shelf == originalOnShelf) { "当前书籍已经换源，请重新打开" }
@@ -242,31 +395,34 @@ class OfflineFirstBookRepository(
             Json.encodeToString(details.tags),
         )
         if (!addToShelf && previous?.is_on_shelf != 1L) queries.hideShelfEdition(id)
+        queries.putReaderState("book.variables:$id", Json.encodeToString(details.variable))
         queries.updateLatestChapter(details.latestChapter.takeIf(String::isNotBlank) ?: previous?.latest_chapter_title, id)
         return id
     }
 
-    override suspend fun refresh(): Boolean = withContext(ioDispatcher) {
-        var success = true
-        queries.selectAllBooks().executeAsList().map { it.toModel() }.filter { it.source == BookSource.ONLINE }.forEach { book ->
-            try {
-                val entry = requireNotNull(book.toSourceBook()) { "此书没有关联书源或网站地址，请重新添加" }
-                val source = requireSource(entry.sourceUrl)
-                val (details, chapters) = sourceClient.loadBookWithChapters(source, entry, reuseRecentDetail = false)
-                check(chapters.isNotEmpty()) { "目录解析为空，请检查书源目录规则" }
-                queries.transaction {
-                    if (queries.selectBookById(book.id).executeAsOneOrNull()?.is_on_shelf == 1L) {
-                        if (entry.tocUrl == null) writeOnlineMetadata(details, addToShelf = true)
-                        replaceDirectory(book.id, chapters)
-                    }
+    override suspend fun refresh(): Boolean = withContext(ioDispatcher + com.compose.read.source.SourceRequestPriority.Background) {
+        val books = queries.selectAllBooks().executeAsList().map { it.toModel() }.filter { it.source == BookSource.ONLINE }
+        kotlinx.coroutines.coroutineScope {
+            val limit = kotlinx.coroutines.sync.Semaphore(3)
+            books.map { book -> async {
+                limit.withPermit {
+                    try {
+                        val entry = requireNotNull(book.toSourceBook()) { "此书没有关联书源或网站地址，请重新添加" }
+                        val source = requireSource(entry.sourceUrl)
+                        val (details, chapters) = sourceClient.loadBookWithChapters(source, entry, reuseRecentDetail = false)
+                        check(chapters.isNotEmpty()) { "目录解析为空，请检查书源目录规则" }
+                        queries.transaction {
+                            if (queries.selectBookById(book.id).executeAsOneOrNull()?.is_on_shelf == 1L) {
+                                if (entry.tocUrl == null) writeOnlineMetadata(details, addToShelf = true)
+                                replaceDirectory(book.id, chapters)
+                            }
+                        }
+                        true
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { false }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                success = false
-            }
+            } }.awaitAll().all { it }
         }
-        success
     }
 
     override suspend fun saveReadingProgress(bookId: String, chapterId: String) = withContext(ioDispatcher) {
@@ -308,7 +464,11 @@ class OfflineFirstBookRepository(
 
     override suspend fun deleteBook(bookId: String) = withContext(ioDispatcher) {
         queries.transaction {
+            queries.deleteChapterStatesByBook(bookId)
+            queries.deleteReaderState("reader.position:$bookId")
+            queries.deleteReaderState("reader.tools:$bookId")
             queries.deleteChaptersByBook(bookId)
+            queries.deleteReaderState("book.variables:$bookId")
             queries.deleteBookById(bookId)
         }
     }
@@ -323,23 +483,26 @@ class OfflineFirstBookRepository(
 
     /** URL 组成稳定 ID；新增或重排章节不会改变已缓存正文与阅读进度的关联。 */
     private fun replaceDirectory(bookId: String, chapters: List<SourceChapter>) {
-        val cached = queries.selectAllChaptersByBook(bookId).executeAsList().associateBy { it.id }
+        val cached = queries.selectChapterCacheMetadata(bookId).executeAsList().associateBy { it.id }
         val unique = chapters.distinctBy { it.url }
         val refreshedIds = unique.map { chapterId(bookId, it.url) }.toSet()
         val lastReadId = queries.selectBookById(bookId).executeAsOneOrNull()?.last_read_chapter_id
         // 网站可能暂时返回不完整目录。缺失但已下载或正在阅读的章节继续保留，避免丢失离线内容。
         val retained = cached.values.filter {
-            it.id !in refreshedIds && (it.content.isNotBlank() || it.id == lastReadId)
+            it.id !in refreshedIds && (it.content_length > 0 || it.id == lastReadId)
         }.sortedBy { it.index }
-        queries.deleteChaptersByBook(bookId)
+        (cached.keys - refreshedIds - retained.map { it.id }.toSet()).forEach(queries::deleteChapterById)
         unique.forEachIndexed { index, chapter ->
             val id = chapterId(bookId, chapter.url)
-            queries.insertOnlineChapter(id, bookId, index.toLong(), chapter.title, cached[id]?.content.orEmpty(), chapter.url)
+            val old = cached[id]
+            if (old == null) queries.insertOnlineChapter(id, bookId, index.toLong(), chapter.title, "", chapter.url)
+            else if (old.index != index.toLong() || old.title != chapter.title || old.url != chapter.url)
+                queries.updateChapterMetadata(index.toLong(), chapter.title, chapter.url, id)
+            queries.putReaderState("chapter.variables:$id", Json.encodeToString(chapter.variable))
+            queries.putReaderState("chapter.context:$id", Json.encodeToString(chapter))
         }
         retained.forEachIndexed { index, chapter ->
-            queries.insertOnlineChapter(
-                chapter.id, bookId, (unique.size + index).toLong(), chapter.title, chapter.content, chapter.url,
-            )
+            queries.updateChapterMetadata((unique.size + index).toLong(), chapter.title, chapter.url, chapter.id)
         }
         queries.updateLatestChapter(unique.lastOrNull()?.title, bookId)
     }

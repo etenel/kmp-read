@@ -51,35 +51,35 @@ class LegadoSourceClientTest {
     }
 
     @Test
-    fun givenImportedQidianRules_whenExploreAndRead_thenUsesPublicPages() = runTest {
-        val qidian = source.copy(
-            bookSourceUrl = "https://7xdian.com", bookSourceName = "七点小说",
-            ruleExplore = BookListRule("$.data.records||$.data.list", "$.bName", "$.bAuth", "https://m.qidian.com/book/{{$.bid}}/"),
-            ruleBookInfo = BookInfoRule(coverUrl = "{{baseUrl.match(/book/)}}"),
-            ruleToc = TocRule(chapterList = "<js>wxapp.qidian.com/api/book/categoryV2</js>"),
-            ruleContent = ContentRule(content = "<js>main#c-</js>"),
+    fun givenEmbeddedJsonAndMetadataRules_whenExploreAndRead_thenUsesOnlyImportedSelectors() = runTest {
+        val source = this@LegadoSourceClientTest.source.copy(
+            bookSourceUrl = "https://sample.test", bookSourceName = "模板书源", header = "",
+            ruleExplore = BookListRule("<js>JSON.parse(org.jsoup.Jsoup.parse(result).select('script').html()).records</js>", "bName", "bAuth", "/book/{{$.bid}}/"),
+            ruleBookInfo = BookInfoRule(name = "head meta[property=og:name]@content", intro = "head meta[property=og:description]@content",
+                tocUrl = "@js:baseUrl+'catalog/'", kind = "head meta[property=og:category]@content", lastChapter = "head meta[property=og:latest]@content"),
+            ruleToc = TocRule(chapterList = "<js>JSON.parse(org.jsoup.Jsoup.parse(result).select('script').html()).chapters</js>", chapterName = "name", chapterUrl = "/chapter/{{$.id}}/"),
+            ruleContent = ContentRule(content = "main#c-456@html"),
         )
-        val category = "https://m.qidian.com/majax/rank/yuepiaolist?gender=male&pageNum={{page}}&_csrfToken={{cookie.getKey('https://qidian.com','_csrfToken')}}"
         val http = HttpClient(MockEngine { request ->
-            assertEquals("m.qidian.com", request.url.host)
+            assertEquals("sample.test", request.url.host)
             respond(when (request.url.encodedPath) {
-                "/rank/yuepiao/" -> """<script id="vite-plugin-ssr_pageContext" type="application/json">{"pageContext":{"pageProps":{"pageData":{"records":[{"bid":123,"bName":"样书","bAuth":"作者"}]}}}}</script>"""
-                "/book/123/" -> """<head><meta property="og:novel:book_name" content="样书"><meta property="og:description" content="官方简介 &amp; 补充"><meta property="og:novel:category" content="科幻"><meta property="og:novel:latest_chapter_name" content="新一章"></head><body><meta property="og:novel:book_name" content="错误书名">"""
-                "/book/123/catalog/" -> """<script id="vite-plugin-ssr_pageContext" type="application/json">{"pageContext":{"pageProps":{"pageData":{"bookId":123,"vs":[{"cs":[{"id":456,"cN":"第一章","sS":1}]}]}}}}</script>"""
-                "/chapter/123/456/" -> """<main id="c-455"><p>前一章</p></main><main class='reader' id='c-456'><p>公开试读正文</p></main><aside>不属于正文</aside>"""
+                "/rank" -> """<script type="application/json">{"records":[{"bid":123,"bName":"样书","bAuth":"作者"}]}</script>"""
+                "/book/123/" -> """<head><meta property="og:name" content="样书"><meta property="og:description" content="官方简介 &amp; 补充"><meta property="og:category" content="科幻"><meta property="og:latest" content="新一章"></head><body><meta property="og:name" content="错误书名">"""
+                "/book/123/catalog/" -> """<script>{"chapters":[{"id":456,"name":"第一章"}]}</script>"""
+                "/chapter/456/" -> """<main id="c-455"><p>前一章</p></main><main id="c-456"><p>公开试读正文</p></main><aside>不属于正文</aside>"""
                 else -> error("Unexpected request ${request.url}")
             })
         })
         val client = LegadoSourceClient(http)
-        val summary = client.explore(qidian, category).single()
-        val details = client.bookInfo(qidian, summary)
+        val summary = client.explore(source, "/rank").single()
+        val details = client.bookInfo(source, summary)
         assertEquals("样书", details.name)
         assertEquals("官方简介 & 补充", details.intro)
         assertEquals("新一章", details.latestChapter)
         assertEquals(listOf("科幻"), details.tags)
-        val chapter = client.loadBookWithChapters(qidian, summary).second.single()
+        val chapter = client.loadBookWithChapters(source, details).second.single()
         assertEquals("第一章", chapter.title)
-        assertEquals("公开试读正文", client.content(qidian, chapter.url))
+        assertEquals("公开试读正文", client.content(source, chapter.url))
     }
 
     @Test
@@ -389,19 +389,6 @@ class LegadoSourceClientTest {
         } finally {
             failed.close()
             cancelled.close()
-        }
-    }
-
-    @Test
-    fun givenUnsupportedWebView_whenSearch_thenReportsItBeforeNetwork() = runTest {
-        val http = HttpClient(MockEngine { error("must not request") })
-        try {
-            val error = assertFailsWith<IllegalArgumentException> {
-                LegadoSourceClient(http).search(source.copy(searchUrl = """/search,{"webView":true}"""), "书")
-            }
-            assertTrue(error.message.orEmpty().contains("WebView"))
-        } finally {
-            http.close()
         }
     }
 

@@ -28,10 +28,12 @@ const swatches = [
 const quickColors = {
     ink: [['纸墨','#25322c'], ['暖褐','#806b58'], ['灰褐','#a79d8d'], ['暖米白','#f2e8d5']],
     background: [['暖纸白','#f8f4e9'], ['浅茶','#ecdecd'], ['雾绿','#dce1ce'], ['夜绿','#202b24']],
+    toolbar: [['燕麦','#e9dfd2'], ['雾蓝','#cbd9e3'], ['灰紫','#d9d1df'], ['夜岩','#303744']],
 };
 const colorSliders = ['color-hue','color-saturation','color-lightness'].map(byId);
 const defaults = {mode:'slide', family:'serif', size:18, leading:1.8, spacing:16, bold:false, script:'original', appearance:'auto',
-    light:{paper:'cream', ink:'#25322c', background:'#f8f4e9'}, dark:{paper:'custom', ink:'#f2e8d5', background:'#202b24'}};
+    light:{paper:'cream', ink:'#25322c', background:'#f8f4e9', toolbar:'#e9dfd2'},
+    dark:{paper:'custom', ink:'#f2e8d5', background:'#202b24', toolbar:'#303744'}};
 const fonts = {sans:'system-ui, sans-serif', serif:'var(--heading-font)', mono:'ui-monospace, monospace'};
 const papers = {cream:['#25322c','#f8f4e9'], white:['#252525','#ffffff'], green:['#263a30','#deebd9'], gray:['#26313c','#e3e8ec']};
 const chapterNumber = /^(第\s*[〇零一二三四五六七八九十百千万两兩0-9]+\s*[章节回卷][\s：:、·—.－-]*)(?=\S)/;
@@ -42,8 +44,12 @@ let nativeState = '', pendingTheme = null;
 let controlsVisible = false, activeSetting = '';
 const sections = new Map(), requests = new Map(), failed = new Map();
 const pagedNeighbors = new Map();
-let pendingBoundary = 0, turningChapter = null;
+let pendingBoundary = null, turningChapter = null;
 let nextRequest = 0;
+let environmentReady = false, firstFrameReady = false, preparingFirstFrame = false;
+const readerFontsReady = document.fonts
+    ? document.fonts.load('18px "Reader Song"').catch(() => []).then(() => document.fonts.ready)
+    : Promise.resolve();
 const clamp = (n,min,max) => Math.max(min, Math.min(max, n));
 const dark = () => config.appearance === 'auto' ? darkApp : config.appearance === 'dark';
 const scrolling = () => config.mode === 'scroll';
@@ -56,16 +62,22 @@ function settings(value) {
     const parsed = value || {};
     return {...defaults,...parsed,light:{...defaults.light,...parsed.light},dark:{...defaults.dark,...parsed.dark}};
 }
+function modalOpen() { return dialog.open || detail.open; }
 function colors() { return config[dark() ? 'dark' : 'light']; }
 function drawPalette() {
-    const {background, ink} = colors();
+    const {background, ink, toolbar} = colors();
+    const channels = [1, 3, 5].map(start => parseInt(toolbar.slice(start, start + 2), 16) / 255)
+        .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+    const luminance = channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
+    document.documentElement.style.setProperty('--chrome', toolbar);
+    document.documentElement.style.setProperty('--chrome-ink', luminance > .179 ? '#000' : '#fff');
     document.documentElement.style.setProperty('--paper', background);
     document.documentElement.style.setProperty('--ink', ink);
-    for (const [key,value] of Object.entries({ink,background})) {
+    for (const [key,value] of Object.entries({ink,background,toolbar})) {
         byId(key).title = value.toUpperCase();
         markSelected(byId('quick-' + key), 'color', value.toLowerCase());
     }
-    if (activeSetting === 'ink' || activeSetting === 'background') {
+    if (activeSetting in quickColors) {
         const current = colors()[activeSetting].toLowerCase();
         byId('selected-color').textContent = current.toUpperCase();
         markSelected(byId('swatches'), 'color', current);
@@ -202,12 +214,31 @@ function accessiblePage() {
 }
 function report() {
     if (!chapter) return;
-    byId('previous').textContent = scrolling() ? '上一章' : '上一页';
-    byId('next').textContent = scrolling() ? '下一章' : '下一页';
-    byId('previous').disabled = !chapter.previous && (scrolling() || page === 0);
-    byId('next').disabled = !chapter.next && (scrolling() || page === count-1);
-    byId('progress').textContent = '第 ' + (chapter.index+1) + '/' + chapter.total + ' 章' + (scrolling() ? '' : ' · ' + (page+1) + '/' + count + ' 页');
-    emit('position', {anchor, page:page+1, count});
+    byId('previous').disabled = !chapter.previous;
+    byId('next').disabled = !chapter.next;
+    let currentPage = page + 1, totalPages = count;
+    let chapterFraction = currentPage / totalPages;
+    if (scrolling()) {
+        const node = sections.get(chapter.index)?.node;
+        const chapterHeight = node?.offsetHeight, viewportHeight = sheet.clientHeight;
+        if (chapterHeight && viewportHeight) {
+            const offset = Math.max(0, sheet.scrollTop - topOf(node));
+            const visibleEnd = offset + viewportHeight;
+            const atEnd = visibleEnd >= chapterHeight - 1;
+            totalPages = Math.max(1, Math.ceil(chapterHeight / viewportHeight));
+            currentPage = atEnd && offset > 0 ? totalPages : Math.floor(offset / viewportHeight) + 1;
+            chapterFraction = atEnd ? 1 : clamp(visibleEnd / chapterHeight, 0, 1);
+        } else chapterFraction = 0;
+    }
+    const percent = Math.floor(10000 * (chapter.index + chapterFraction) / chapter.total) / 100;
+    const progress = byId('progress');
+    const summary = currentPage + '/' + totalPages + ' 页 · ' + percent + '%';
+    if (progress.textContent !== summary) {
+        progress.textContent = summary;
+        progress.setAttribute('aria-valuenow', String(percent));
+        progress.setAttribute('aria-valuetext', '本章第 ' + currentPage + ' 页，共 ' + totalPages + ' 页，全书 ' + percent + '%');
+    }
+    emit('position', {anchor, page:currentPage, count:totalPages});
     if (!scrolling()) {
         if (page <= 1) prepareBoundary(-1);
         if (page >= count - 2) prepareBoundary(1);
@@ -273,9 +304,8 @@ function showAdjacent({request, document: data, error}) {
         if (!entry) return;
         if (data?.index === chapter.index + entry.direction) entry.data = data;
         else entry.failed = true;
-        if (pendingBoundary === entry.direction) {
-            pendingBoundary = 0;
-            turn(entry.direction);
+        if (pendingBoundary?.direction === entry.direction) {
+            turn(entry.direction, pendingBoundary.skipToChapter);
         }
         return;
     }
@@ -352,6 +382,20 @@ function layout() {
     accessiblePage(); report();
 }
 function scheduleLayout() {
+    if (!environmentReady || !chapter) return;
+    if (!firstFrameReady) {
+        if (preparingFirstFrame) return;
+        preparingFirstFrame = true;
+        readerFontsReady.then(() => {
+            reflowFrame = requestAnimationFrame(() => {
+                layout();
+                firstFrameReady = true;
+                document.documentElement.removeAttribute('data-starting');
+                emit('painted');
+            });
+        });
+        return;
+    }
     cancelAnimationFrame(reflowFrame);
     reflowFrame = requestAnimationFrame(layout);
 }
@@ -360,7 +404,7 @@ window.reader = {
         const changed = !chapter || chapter.id !== value.id || chapter.text !== value.text || chapter.title !== value.title;
         chapter = value;
         if (changed) {
-            pagedNeighbors.clear(); pendingBoundary = 0;
+            pagedNeighbors.clear(); pendingBoundary = null;
             anchor = value.anchor ?? 0;
             if (scrolling()) resetScroll(); else buildText();
         }
@@ -368,6 +412,7 @@ window.reader = {
         else report();
     },
     setEnvironment(value) {
+        environmentReady = true;
         const wasScrolling = scrolling();
         const previousScript = config.script;
         const data = JSON.stringify(value.settings || {});
@@ -383,7 +428,7 @@ window.reader = {
     setAdjacent: showAdjacent,
     setControls,
     openSettings() {
-        if (dialog.open) return;
+        if (modalOpen()) return;
         setFields(); dialog.showModal(); emit('settings',{open:true});
     },
     closeSettings() { if (detail.open) detail.close(); else if (dialog.open) dialog.close(); },
@@ -391,7 +436,7 @@ window.reader = {
 };
 function refreshText(wasScrolling, previousScript) {
     if (!chapter) return;
-    if (wasScrolling !== scrolling()) { pagedNeighbors.clear(); pendingBoundary = 0; }
+    if (wasScrolling !== scrolling()) { pagedNeighbors.clear(); pendingBoundary = null; }
     if (scrolling()) {
         if (!wasScrolling || !sections.size) resetScroll();
         else if (previousScript !== config.script) {
@@ -435,8 +480,12 @@ function hslToHex(hue, saturation, lightness) {
     return '#' + channels.join('');
 }
 function setColor(key, value) {
-    Object.assign(colors(),{[key]:value, paper:'custom'});
-    byId('paper').textContent = choices.paper.custom;
+    colors()[key] = value;
+    if (key === 'toolbar') emit('toolbarPreview', {color:value});
+    else {
+        colors().paper = 'custom';
+        byId('paper').textContent = choices.paper.custom;
+    }
     drawPalette();
 }
 function colorButton(name, color, select) {
@@ -449,7 +498,38 @@ function colorButton(name, color, select) {
 }
 function syncColorSliders(color) {
     hexToHsl(color).forEach((part,i) => { colorSliders[i].value = part; });
+    drawWheel();
 }
+const wheel = byId('color-wheel');
+function drawWheel() {
+    const [h,s,l] = colorSliders.map(field => field.valueAsNumber);
+    const angle = h * Math.PI / 180;
+    const cursor = wheel.firstElementChild;
+    cursor.style.left = (50 + Math.cos(angle) * s / 2) + '%';
+    cursor.style.top = (50 + Math.sin(angle) * s / 2) + '%';
+    cursor.style.backgroundColor = colors()[activeSetting];
+    wheel.style.setProperty('--wheel-shade', l < 50 ? 'rgba(0,0,0,' + (1-l/50) + ')' : 'rgba(255,255,255,' + (l/50-1) + ')');
+}
+function applySliders() {
+    setColor(activeSetting, hslToHex(...colorSliders.map(field => field.valueAsNumber)));
+    drawWheel();
+}
+function pickWheel(event) {
+    const rect = wheel.getBoundingClientRect();
+    const x = (event.clientX - rect.left) / rect.width * 2 - 1;
+    const y = (event.clientY - rect.top) / rect.height * 2 - 1;
+    const radius = Math.hypot(x, y);
+    if (radius > .01) colorSliders[0].value = Math.round((Math.atan2(y, x) * 180 / Math.PI + 360) % 360) % 360;
+    colorSliders[1].value = Math.round(Math.min(1, radius) * 100);
+    applySliders();
+}
+wheel.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    wheel.setPointerCapture(event.pointerId);
+    pickWheel(event);
+};
+wheel.onpointermove = event => { if (wheel.hasPointerCapture(event.pointerId)) pickWheel(event); };
+wheel.onlostpointercapture = saveSettings;
 for (const [name, color] of [...quickColors.ink, ...quickColors.background, ...swatches]) {
     byId('swatches').append(colorButton(name, color, () => {
         setColor(activeSetting, color);
@@ -466,7 +546,7 @@ for (const [key, presets] of Object.entries(quickColors)) {
     }
 }
 for (const slider of colorSliders) {
-    slider.oninput = () => setColor(activeSetting, hslToHex(...colorSliders.map(field => field.valueAsNumber)));
+    slider.oninput = applySliders;
     slider.onchange = saveSettings;
 }
 byId('size-smaller').onclick = () => updateSetting('size', clamp(config.size - 1, 12, 40));
@@ -499,6 +579,7 @@ function openDetail(button) {
         }));
     } else {
         byId('color-label').textContent = title;
+        palette.dataset.key = id;
         syncColorSliders(colors()[id]);
         drawPalette();
     }
@@ -570,20 +651,20 @@ function renderTurn(dir,progress,corner) {
     fold.style.transform='matrix('+[1-2*nx*nx,-2*nx*ny,-2*nx*ny,1-2*ny*ny,2*nx*d,2*ny*d].join(',')+')';
     fold.style.setProperty('--turn-shade','linear-gradient('+((Math.atan2(ny,nx)*180/Math.PI)+90)+'deg,#0002, var(--paper) 68%,#0003)');
 }
-function begin(dir) {
+function begin(dir, skipToChapter = false) {
     let target = page + dir;
-    if (target < 0 || target >= count) {
+    if (skipToChapter || target < 0 || target >= count) {
         const data = pagedNeighbors.get(dir)?.data;
         if (!data) return false;
         writeText(spare, data);
         target = 0;
-        if (dir < 0) {
+        if (dir < 0 && !skipToChapter) {
             other.style.display = 'block';
             const gap = parseFloat(getComputedStyle(spare).columnGap) || (stage.clientWidth-spare.clientWidth);
             target = Math.max(0, Math.ceil((spare.scrollWidth + gap - 1) / stage.clientWidth) - 1);
             other.style.display = 'none';
         }
-        turningChapter = data;
+        turningChapter = {...data, anchor: dir < 0 && !skipToChapter ? -1 : 0};
     } else copyText(spare);
     shift(spare,target);
     if (config.mode === 'curl') {
@@ -599,13 +680,13 @@ function prepareBoundary(dir) {
     pagedNeighbors.set(dir, {direction:dir, request});
     emit('prepare', {direction:dir, request});
 }
-function boundary(dir) {
+function boundary(dir, skipToChapter = false) {
     if (!(dir < 0 ? chapter?.previous : chapter?.next)) return;
     if (pagedNeighbors.get(dir)?.failed) {
         pagedNeighbors.delete(dir);
-        emit('chapter',{direction:dir, fromEnd:dir < 0});
+        emit('chapter',{direction:dir, fromEnd:dir < 0 && !skipToChapter});
     } else {
-        pendingBoundary = dir;
+        pendingBoundary = {direction:dir, skipToChapter};
         prepareBoundary(dir);
     }
 }
@@ -621,7 +702,7 @@ function animate(dir,start,end,corner) {
                 const data = turningChapter;
                 cleanTurn();
                 emit('visible', {to:data.id});
-                window.reader.setChapter({...data, anchor:dir < 0 ? -1 : 0});
+                window.reader.setChapter(data);
                 cancelAnimationFrame(reflowFrame);
                 layout();
                 return;
@@ -632,11 +713,11 @@ function animate(dir,start,end,corner) {
     }
     animation=requestAnimationFrame(tick);
 }
-function turn(dir) {
-    if (!chapter || dialog.open || animation) return;
-    pendingBoundary = 0;
+function turn(dir, skipToChapter = false) {
+    if (!chapter || modalOpen() || animation) return;
+    pendingBoundary = null;
     if (scrolling()) { loadAdjacent(dir, true); return; }
-    if (!begin(dir)) { boundary(dir); return; }
+    if (!begin(dir, skipToChapter)) { boundary(dir, skipToChapter); return; }
     animate(dir,0,1,stage.clientHeight);
 }
 function setControls(visible) {
@@ -644,19 +725,19 @@ function setControls(visible) {
     byId('reader-controls').hidden = !visible;
     const toggle = byId('controls-toggle');
     toggle.setAttribute('aria-expanded', String(visible));
-    toggle.textContent = visible ? '隐藏阅读工具' : '显示阅读工具';
+    toggle.textContent = visible ? '隐藏阅读栏' : '显示阅读栏';
 }
 function toggleControls() {
-    if (!chapter || dialog.open) return;
+    if (!chapter || modalOpen()) return;
     setControls(!controlsVisible);
     emit('controls', {visible:controlsVisible});
 }
 byId('controls-toggle').onclick = toggleControls;
-byId('previous').onclick=() => turn(-1);
-byId('next').onclick=() => turn(1);
+byId('previous').onclick=() => turn(-1, true);
+byId('next').onclick=() => turn(1, true);
 stage.addEventListener('pointerdown', e => {
-    if (!chapter || animation || dialog.open || !e.isPrimary || e.target.closest('button') || e.button !== 0) return;
-    pendingBoundary = 0;
+    if (!chapter || animation || modalOpen() || !e.isPrimary || e.target.closest('button') || e.button !== 0) return;
+    pendingBoundary = null;
     dragging={id:e.pointerId,x:e.clientX,y:e.clientY,time:performance.now(),dir:0,progress:0,valid:false};
 });
 stage.addEventListener('pointermove', e => {
@@ -695,7 +776,7 @@ function release(e, cancel) {
 stage.addEventListener('pointerup',e=>release(e,false));
 stage.addEventListener('pointercancel',e=>release(e,true));
 document.addEventListener('keydown',e=>{
-    if (!dialog.open && ['ArrowRight','ArrowLeft'].includes(e.key)) { e.preventDefault(); turn(e.key==='ArrowRight'?1:-1); }
+    if (!modalOpen() && ['ArrowRight','ArrowLeft'].includes(e.key)) { e.preventDefault(); turn(e.key==='ArrowRight'?1:-1); }
 });
 sheet.addEventListener('scroll',() => {
     if (!scrolling() || scrollFrame || !chapter) return;

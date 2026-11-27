@@ -12,8 +12,108 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import androidx.test.platform.app.InstrumentationRegistry
+import com.compose.read.db.initDatabase
+import java.net.ServerSocket
+import kotlin.concurrent.thread
 
 class BookSourceRequestTest {
+    @Test
+    fun givenJavaScriptRenderedPage_whenSourceRequestsWebView_thenParsesRenderedBooks() = runBlocking {
+        initDatabase(InstrumentationRegistry.getInstrumentation().targetContext)
+        val server = ServerSocket(0)
+        val worker = thread(name = "source-webview-fixture", isDaemon = true) {
+            while (!server.isClosed) {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5_000
+                        val reader = socket.getInputStream().bufferedReader()
+                        while (!reader.readLine().isNullOrBlank()) { /* consume HTTP request headers */ }
+                        val html = """<html><body><div id="books"></div><script>
+                            setTimeout(function(){document.getElementById('books').innerHTML='<a href="/book/1">动态小说</a>';},25);
+                        </script></body></html>""".encodeToByteArray()
+                        socket.getOutputStream().apply {
+                            write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${html.size}\r\nConnection: close\r\n\r\n".encodeToByteArray())
+                            write(html); flush()
+                        }
+                    }
+                } catch (error: Exception) { if (!server.isClosed) throw error }
+            }
+        }
+        try {
+            val source = LegadoBookSource(
+                bookSourceUrl = "http://127.0.0.1:${server.localPort}", bookSourceName = "动态网页样本",
+                searchUrl = "/list,{\"webView\":true,\"webViewDelayTime\":200}",
+                ruleSearch = BookListRule(bookList = "#books a", name = "text", bookUrl = "href"),
+            )
+            val book = LegadoSourceClient().search(source, "动态").single()
+            assertEquals("动态小说", book.name)
+            assertEquals("${source.bookSourceUrl}/book/1", book.bookUrl)
+        } finally { server.close(); worker.join(5_000) }
+    }
+
+    @Test
+    fun givenWebResourceRule_whenPageFetchesResource_thenReturnsMatchingUrl() = runBlocking {
+        withPage("<script>setTimeout(function(){fetch('/captured.json')},50)</script>") { origin ->
+            val source = LegadoBookSource(origin, "资源嗅探", exploreUrl = """@js:
+                var url=java.webViewGetSource(null,baseUrl,'','.*/captured.json');
+                [{title:'资源',url:url}];
+            """)
+            assertEquals("$origin/captured.json", LegadoSourceClient().loadExploreCategories(source).single().url)
+        }
+    }
+
+    @Test
+    fun givenWebNavigationRule_whenPageRedirects_thenReturnsMatchingUrl() = runBlocking {
+        withPage("<script>setTimeout(function(){location.href='/book/7'},50)</script>") { origin ->
+            val source = LegadoBookSource(origin, "跳转嗅探", exploreUrl = """@js:
+                [{title:'跳转',url:java.webViewGetOverrideUrl(null,baseUrl,'','.*/book/7')}];
+            """)
+            assertEquals("$origin/book/7", LegadoSourceClient().loadExploreCategories(source).single().url)
+        }
+    }
+
+    @Test
+    fun givenWebCookie_whenReturningToScript_thenReusesBrowserCookie() = runBlocking {
+        withPage("<script>document.cookie='web=ok; path=/';</script><p>完成</p>") { origin ->
+            val source = LegadoBookSource(origin, "浏览器 Cookie", exploreUrl = """@js:
+                java.webView(null,baseUrl,'document.body.innerHTML');
+                [{title:cookie.getKey(baseUrl,'web'),url:'/book'}];
+            """)
+            assertEquals("ok", LegadoSourceClient().loadExploreCategories(source).single().title)
+        }
+    }
+
+    @Test
+    fun givenDnsOverride_whenSearching_thenUsesOriginalHost() = runBlocking {
+        withPage("<a href='/book/7'>指定地址小说</a>") { origin ->
+            val source = LegadoBookSource(origin.replace("127.0.0.1", "unresolved.test"), "指定 IP",
+                searchUrl = "/list,{\"dnsIp\":\"127.0.0.1\"}",
+                ruleSearch = BookListRule(bookList="a", name="text", bookUrl="href"))
+            assertEquals("指定地址小说", LegadoSourceClient().search(source, "书").single().name)
+        }
+    }
+
+    private suspend fun withPage(html: String, action: suspend (String) -> Unit) {
+        initDatabase(InstrumentationRegistry.getInstrumentation().targetContext)
+        val server = ServerSocket(0)
+        val worker = thread(isDaemon = true) {
+            while (!server.isClosed) try {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5_000
+                    val reader = socket.getInputStream().bufferedReader()
+                    while (!reader.readLine().isNullOrBlank()) { }
+                    val body = "<html><body>$html</body></html>".encodeToByteArray()
+                    socket.getOutputStream().apply {
+                        write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".encodeToByteArray())
+                        write(body); flush()
+                    }
+                }
+            } catch (error: Exception) { if (!server.isClosed) throw error }
+        }
+        try { action("http://127.0.0.1:${server.localPort}") } finally { server.close(); worker.join(5_000) }
+    }
+
     @Test
     fun givenOrdinaryBookSource_whenRefreshingDirectory_thenLoadsChapterLinks() = runBlocking {
         val source = LegadoBookSource(

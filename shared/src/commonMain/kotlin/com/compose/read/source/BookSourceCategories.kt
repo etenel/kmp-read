@@ -7,7 +7,11 @@ internal fun parseExploreCategories(source: LegadoBookSource): List<ExploreCateg
     if (!source.enabledExplore || source.exploreUrl.isBlank()) return emptyList()
     val value = source.exploreUrl.trim()
     val categories = if (value.startsWith('[')) {
-        val array = BookSourceParser.json.parseToJsonElement(value)
+        val array = try {
+            BookSourceParser.json.parseToJsonElement(value)
+        } catch (_: IllegalArgumentException) {
+            BookSourceParser.json.parseToJsonElement(normalizeLegacySourceJson(value))
+        }
         require(array is JsonArray) { "发现分类必须为 JSON 数组" }
         array.map { entry ->
             require(entry is JsonObject) { "发现分类必须为对象" }

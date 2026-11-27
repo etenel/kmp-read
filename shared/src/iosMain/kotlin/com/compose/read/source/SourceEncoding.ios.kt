@@ -5,7 +5,7 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.usePinned
-import platform.CoreFoundation.CFStringConvertEncodingToNSStringEncoding
+import platform.CoreFoundation.*
 import platform.CoreFoundation.kCFStringEncodingEUC_CN
 import platform.CoreFoundation.kCFStringEncodingGB_18030_2000
 import platform.Foundation.NSData
@@ -16,11 +16,7 @@ import platform.posix.memcpy
 
 @OptIn(ExperimentalForeignApi::class)
 internal actual fun encodeLegacySourceText(text: String, encoding: SourceEncoding): ByteArray? {
-    val legacy = when (encoding) {
-        SourceEncoding.GB2312 -> kCFStringEncodingEUC_CN
-        SourceEncoding.GBK, SourceEncoding.GB18030 -> kCFStringEncodingGB_18030_2000
-        SourceEncoding.UTF8 -> error("UTF-8 does not use the legacy codec")
-    }
+    val legacy = if (encoding == SourceEncoding.GB2312) kCFStringEncodingEUC_CN.toUInt() else encoding.cfEncoding()
     @Suppress("CAST_NEVER_SUCCEEDS")
     val data = (text as NSString).dataUsingEncoding(
         CFStringConvertEncodingToNSStringEncoding(legacy.convert()), allowLossyConversion = false,
@@ -53,5 +49,26 @@ internal actual fun decodeGbSourceText(bytes: ByteArray): String? {
         val encoding = CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000.convert())
         @Suppress("CAST_NEVER_SUCCEEDS")
         (NSString.create(data = data, encoding = encoding) as? String)?.takeUnless { text -> '\uFFFD' in text }
+    }
+}
+
+private fun SourceEncoding.cfEncoding(): UInt = when (this) {
+    SourceEncoding.GB2312, SourceEncoding.GBK, SourceEncoding.GB18030 -> kCFStringEncodingGB_18030_2000.toUInt()
+    SourceEncoding.LATIN1 -> kCFStringEncodingISOLatin1.toUInt()
+    SourceEncoding.WINDOWS1252 -> kCFStringEncodingWindowsLatin1.toUInt()
+    SourceEncoding.BIG5 -> kCFStringEncodingBig5.toUInt()
+    SourceEncoding.SHIFTJIS -> kCFStringEncodingShiftJIS.toUInt()
+    SourceEncoding.UTF16LE -> kCFStringEncodingUTF16LE.toUInt()
+    SourceEncoding.UTF16BE -> kCFStringEncodingUTF16BE.toUInt()
+    SourceEncoding.UTF8 -> kCFStringEncodingUTF8.toUInt()
+}
+
+@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
+internal actual fun decodeLegacySourceText(bytes: ByteArray, encoding: SourceEncoding): String? {
+    if (bytes.isEmpty()) return ""
+    return bytes.usePinned {
+        val data = NSData.create(bytes = it.addressOf(0), length = bytes.size.convert())
+        @Suppress("CAST_NEVER_SUCCEEDS")
+        (NSString.create(data = data, encoding = CFStringConvertEncodingToNSStringEncoding(encoding.cfEncoding())) as? String)?.takeUnless { '\uFFFD' in it }
     }
 }

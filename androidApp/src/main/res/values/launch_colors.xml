@@ -1,6 +1,5 @@
 <resources>
     <color name="reader_icon_ink">#163730</color>
-    <color name="launch_paper">#F8F4E9</color>
-    <color name="launch_mark">#376756</color>
-    <bool name="launch_light_bars">true</bool>
+    <color name="launch_paper">#16342E</color>
+    <bool name="launch_light_bars">false</bool>
 </resources>

@@ -35,6 +35,34 @@ class BookSourceRepositoryTest {
     """.trimIndent()
 
     @Test
+    fun givenChapterMetadata_whenRepositoryReopens_thenPreservesScriptContextAndDeletesItWithBook() = runTest {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        ReaderDatabase.Schema.create(driver)
+        val http = HttpClient(MockEngine { request -> respond(when (request.url.encodedPath) {
+            "/book" -> "<h1>测试小说</h1><a id='toc' href='/toc'>目录</a>"
+            "/toc" -> """{"chapters":[{"title":"第一章","url":"/1","vip":true,"paid":true,"time":"今天"}]}"""
+            else -> "正文"
+        }) })
+        try {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val first = OfflineFirstBookRepository(driver, LegadoSourceClient(http), dispatcher)
+            first.importBookSources("""{
+                "bookSourceUrl":"https://books.test","bookSourceName":"上下文",
+                "ruleBookInfo":{"name":"h1@text","tocUrl":"#toc@href"},
+                "ruleToc":{"chapterList":"$.chapters","chapterName":"title","chapterUrl":"url","isVip":"vip","isPay":"paid","updateTime":"time"},
+                "ruleContent":{"content":"@js:chapter.isVip() + ':' + chapter.isPay() + ':' + chapter.getTag()"}
+            }""")
+            val book = first.addOnlineBook(SourceBook("https://books.test", "https://books.test/book", "测试小说"))
+            val id = first.getChapters(book.id).single().id
+            val second = OfflineFirstBookRepository(driver, LegadoSourceClient(http), dispatcher)
+            assertEquals("true:true:今天", second.getChapter(id)?.content)
+            assertTrue(second.exportBackup().contains("chapter.context:"))
+            second.deleteBook(book.id)
+            assertNull(ReaderDatabase(driver).readerQueries.selectReaderState("chapter.context:$id").executeAsOneOrNull())
+        } finally { http.close(); driver.close() }
+    }
+
+    @Test
     fun givenAlternativeEdition_whenSwitching_thenValidatesBodyAndKeepsOneShelfEntry() = runTest {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         var broken = true

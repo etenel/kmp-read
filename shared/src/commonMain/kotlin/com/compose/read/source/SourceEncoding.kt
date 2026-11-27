@@ -4,11 +4,17 @@ import com.fleeksoft.ksoup.Ksoup
 import kotlin.text.CharacterCodingException
 
 internal enum class SourceEncoding(val label: String) {
-    UTF8("UTF-8"), GB2312("GB2312"), GBK("GBK"), GB18030("GB18030"),
+    UTF8("UTF-8"), LATIN1("ISO-8859-1"), WINDOWS1252("windows-1252"), BIG5("Big5"), SHIFTJIS("Shift_JIS"), UTF16LE("UTF-16LE"), UTF16BE("UTF-16BE"), GB2312("GB2312"), GBK("GBK"), GB18030("GB18030"),
 }
 
 internal fun sourceEncoding(label: String): SourceEncoding? = when (label.trim().lowercase()) {
     "utf-8", "utf8" -> SourceEncoding.UTF8
+    "iso-8859-1", "latin1", "latin-1", "us-ascii", "ascii" -> SourceEncoding.LATIN1
+    "windows-1252", "cp1252" -> SourceEncoding.WINDOWS1252
+    "big5", "big-5", "big5-hkscs" -> SourceEncoding.BIG5
+    "shift_jis", "shift-jis", "sjis" -> SourceEncoding.SHIFTJIS
+    "utf-16le", "utf-16" -> SourceEncoding.UTF16LE
+    "utf-16be" -> SourceEncoding.UTF16BE
     "gb2312", "gb_2312", "gb_2312-80", "csgb2312", "csiso58gb231280", "iso-ir-58", "euc-cn" -> SourceEncoding.GB2312
     "gbk", "x-gbk", "cp936", "ms936", "windows-936", "chinese" -> SourceEncoding.GBK
     "gb18030", "gb-18030" -> SourceEncoding.GB18030
@@ -21,6 +27,7 @@ internal fun SourceEncoding.encode(text: String): ByteArray =
 
 internal expect fun encodeLegacySourceText(text: String, encoding: SourceEncoding): ByteArray?
 internal expect fun decodeGbSourceText(bytes: ByteArray): String?
+internal expect fun decodeLegacySourceText(bytes: ByteArray, encoding: SourceEncoding): String?
 
 private val charsetParameter = Regex("""(?:^|;)\s*charset\s*=\s*["']?([^\s;"']+)""", RegexOption.IGNORE_CASE)
 private val htmlOpening = Regex("""<\s*(?:!doctype\s+html|html\b|head\b|body\b|meta\b|title\b|div\b|p\b|a\b)""", RegexOption.IGNORE_CASE)
@@ -44,7 +51,7 @@ internal fun decodeSourcePage(
     fun decode(label: String): DecodedSourcePage {
         val encoding = requireNotNull(sourceEncoding(label)) { "网页声明了暂不支持的编码：$label" }
         // Web pages labeled GB2312 or GBK often use characters beyond those older tables.
-        val text = if (encoding == SourceEncoding.UTF8) utf8() else decodeGbSourceText(bytes)
+        val text = if (encoding == SourceEncoding.UTF8) utf8() else decodeLegacySourceText(bytes, encoding)
         return DecodedSourcePage(requireNotNull(text) { "网页内容与声明的 $label 编码不符" }, encoding)
     }
     if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
@@ -69,7 +76,7 @@ internal fun decodeSourcePage(
         if (meta != null) return decode(meta)
     }
     if (previousEncoding != null && previousEncoding != SourceEncoding.UTF8 && '\u0000' !in prefix) {
-        decodeGbSourceText(bytes)?.let { return DecodedSourcePage(it, previousEncoding) }
+        decodeLegacySourceText(bytes, previousEncoding)?.let { return DecodedSourcePage(it, previousEncoding) }
     }
     utf8()?.let { if ('\u0000' !in it) return DecodedSourcePage(it, SourceEncoding.UTF8) }
     if ('\u0000' !in prefix && (requestEncoding?.let { it != SourceEncoding.UTF8 } == true || htmlOpening.containsMatchIn(prefix))) {

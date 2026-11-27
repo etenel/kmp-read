@@ -1,0 +1,4 @@
+package = com.compose.read.xml
+headers = libxml/HTMLparser.h libxml/HTMLtree.h libxml/xpath.h
+headerFilter = libxml/**
+linkerOpts = -lxml2

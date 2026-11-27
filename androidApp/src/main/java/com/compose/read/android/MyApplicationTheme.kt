@@ -47,6 +47,7 @@ internal class ShelfAppearance(private val preferences: SharedPreferences) {
     }
 
     fun changeAccent(rgb: Int) {
+        if (accent == rgb) return
         accent = rgb
         preferences.edit().putInt("accent", rgb).apply()
     }
@@ -144,6 +145,7 @@ internal fun ShelfThemeDialog(onClose: () -> Unit) {
                         ) {}
                     }
                 }
+                ThemeColorWheel(settings.accent, settings::changeAccent)
                 OutlinedTextField(value = hex, onValueChange = { hex = it.take(7) }, singleLine = true,
                     label = { Text("自定义色值（如 #28748D）") }, isError = custom == null)
             }

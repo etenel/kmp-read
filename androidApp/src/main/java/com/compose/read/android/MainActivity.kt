@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
         }
         // 初始化数据库驱动所需的应用上下文。
         initDatabase(applicationContext)
+        com.compose.read.source.initSourceBrowser(this)
         setContent {
             MyApplicationTheme {
                 Surface(
@@ -88,6 +89,9 @@ fun ReadApp(launching: Boolean = false) {
     }
     var showDiscovery by rememberSaveable { mutableStateOf(false) }
     val discoveryState = rememberSaveableStateHolder()
+    val libraryTools = remember { com.compose.read.ui.LibraryToolsViewModel(repository, scope) }
+    var showLibraryTools by remember { mutableStateOf(false) }
+    if (showLibraryTools) com.compose.read.android.ui.LibraryToolsDialog(libraryTools) { showLibraryTools = false }
     val bookshelfViewModel = remember(repository, scope) { BookshelfViewModel(repository, scope) }
     val sourceViewModel = remember { SourceBrowserViewModel(repository, scope) }
     val shelf by bookshelfViewModel.uiState.collectAsState()
@@ -102,7 +106,7 @@ fun ReadApp(launching: Boolean = false) {
     val currentBook = justOpened?.takeIf { it.id == openId } ?: shelf.books.firstOrNull { it.id == openId }
     val appDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     var readerDark by remember(openId, appDark) { mutableStateOf(appDark) }
-    val lightSystemBars = if (launching || currentBook == null) !appDark else !readerDark
+    val lightSystemBars = !launching && (if (currentBook == null) !appDark else !readerDark)
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -149,10 +153,11 @@ fun ReadApp(launching: Boolean = false) {
             }
         } else if (currentBook == null) {
             BookshelfScreen(
+                    onLibraryTools = { showLibraryTools = true },
                 viewModel = bookshelfViewModel,
                 onBookClick = ::open,
                 onDiscovery = { showDiscovery = true },
-                onAddLocalBook = { addLocalBookLauncher.launch(arrayOf("text/plain", "application/octet-stream")) },
+                onAddLocalBook = { addLocalBookLauncher.launch(arrayOf("text/plain", "application/epub+zip", "application/octet-stream")) },
                 onScanLocalBooks = { showTxtScan = true },
             )
         } else key(currentBook.id) {
@@ -161,7 +166,7 @@ fun ReadApp(launching: Boolean = false) {
                 book = currentBook,
                 progressScope = scope,
                 darkMode = appDark,
-                onDarkModeChange = { readerDark = it },
+                onSystemBarsDarkChange = { readerDark = it },
                 onBack = { openId = null },
                 onSourceSwitched = ::open,
             )
