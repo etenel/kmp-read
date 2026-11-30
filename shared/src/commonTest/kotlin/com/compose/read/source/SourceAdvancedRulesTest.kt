@@ -35,9 +35,9 @@ class SourceAdvancedRulesTest {
 
     @Test fun givenCookies_whenClientRestarts_thenRetainsScopeAndHonorsDeletion() = runTest {
         val state = MemorySourceStateStore()
-        val first = SourceCookies { state }
+        val first = SourceCookies("https://books.test") { state }
         first.add("https://books.test/a/b", listOf("session=abc; Path=/a; Secure; HttpOnly", "other=x; Path=/"))
-        val second = SourceCookies { state }
+        val second = SourceCookies("https://books.test") { state }
         assertEquals("abc", second.header("https://books.test/a/c", "session"))
         assertEquals("abc", second.header("books.test/a/c", "session"))
         assertEquals("x", second.header("books.test", "other"))

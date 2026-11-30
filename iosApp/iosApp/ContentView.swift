@@ -739,7 +739,7 @@ struct ReaderView: View {
         let paper = rawShelfColor(paperRGB)
         let ink = rawShelfColor(colorValue("ink", fallback: dark ? 0xF2E8D5 : 0x25322C))
         let toolbarRGB = toolbarPreview ?? colorValue("toolbar", fallback: dark ? 0x303744 : 0xE9DFD2)
-        let showBars = controlsVisible || model.readerError != nil || (!model.chapterLoading && chapter == nil)
+        let showBars = controlsVisible || model.chapterLoading || !settingsLoaded || model.readerError != nil || chapter == nil
         let barSurface = showBars ? toolbarRGB : paperRGB
         GeometryReader { viewport in
             ZStack(alignment: .top) {
@@ -967,6 +967,7 @@ private struct DiscoveryView: View {
     @State private var showDiagnostic = false
     @State private var checking = false
     @State private var expandedSource: String?
+    @State private var searchQuery = ""
     @State private var showCategory = false
     @State private var showImport = false
     @State private var showCleanup = false
@@ -1063,6 +1064,13 @@ private struct DiscoveryView: View {
         } message: { Text("已缓存的章节仍可阅读。") }
     }
 
+    private func search(_ source: LegadoBookSource, state: SourceBrowserUiState) {
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !state.isLoading && !query.isEmpty else { return }
+        model.store.searchBooksFrom(url: source.bookSourceUrl, key: query)
+        showCategory = true
+    }
+
     private func sourceList(_ state: SourceBrowserUiState) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
@@ -1099,6 +1107,15 @@ private struct DiscoveryView: View {
                                 .background(isOpen ? Color.accentColor.opacity(0.12) : paper.panel).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityValue(isOpen ? "已展开" : "已收起")
                         if isOpen {
+                            if source.enabled && !source.searchUrl.isEmpty {
+                                HStack {
+                                    TextField("书名或作者", text: $searchQuery)
+                                        .textFieldStyle(.roundedBorder).submitLabel(.search)
+                                        .onSubmit { search(source, state: state) }
+                                    Button("搜索") { search(source, state: state) }
+                                        .disabled(state.isLoading || searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                }.padding(12)
+                            }
                             let options = state.categoryOptions(source: source)
                             if options.isLoading { ProgressView("正在读取分类…").padding(12) }
                             if options.canRetry {
@@ -1151,7 +1168,7 @@ private struct DiscoveryCategoryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(paper.ink)
         .background(paper.canvas.ignoresSafeArea())
-        .navigationTitle(model.sourceState?.selectedCategory?.title ?? "分类书单")
+        .navigationTitle(model.sourceState?.selectedCategory?.title ?? model.sourceState?.searchQuery.map { "搜索：\($0)" } ?? "书籍列表")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(paper.canvas, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)

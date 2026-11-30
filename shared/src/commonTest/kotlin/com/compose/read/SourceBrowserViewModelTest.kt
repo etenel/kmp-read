@@ -25,6 +25,54 @@ class SourceBrowserViewModelTest {
     }
 
     @Test
+    fun givenDirectSearch_whenReturningToExploreSameSource_thenLoadsCategoryMembership() = runTest {
+        val browser = SourceBrowserViewModel(SourceRepository(mutableListOf(source)), this)
+        advanceUntilIdle()
+        browser.searchFrom(source.bookSourceUrl, "小说")
+        advanceUntilIdle()
+        browser.backToCategories()
+        browser.exploreFrom(source.bookSourceUrl, fantasy)
+        advanceUntilIdle()
+        assertEquals(fantasy, browser.uiState.value.selectedCategory)
+        assertEquals(null, browser.uiState.value.searchQuery)
+        assertEquals("分类里的书", browser.uiState.value.books.single().name)
+    }
+
+    @Test
+    fun givenSearchOnlySource_whenSearchingDirectly_thenShowsResultsWithoutLoadingCategories() = runTest {
+        val repo = SourceRepository(mutableListOf(source)).apply { failCategories = true }
+        val browser = SourceBrowserViewModel(repo, this)
+        advanceUntilIdle()
+        browser.searchFrom(source.bookSourceUrl, "  小说  ")
+        advanceUntilIdle()
+        assertEquals("小说", browser.uiState.value.searchQuery)
+        assertEquals(source.bookSourceUrl, browser.uiState.value.selectedSourceUrl)
+        assertEquals("第一本", browser.uiState.value.books.single().name)
+        assertEquals(null, browser.uiState.value.selectedCategory)
+        assertEquals(null, browser.uiState.value.categoryNotice)
+    }
+
+    @Test
+    fun givenPendingSearch_whenReturningToSources_thenCancelsAndDiscardsLateResults() = runTest {
+        val result = CompletableDeferred<List<SourceBook>>()
+        val repo = object : BookRepository by FakeBookRepository() {
+            override suspend fun getBookSources() = listOf(source)
+            override suspend fun searchBooks(sourceUrl: String, key: String, page: Int) = result.await()
+        }
+        val browser = SourceBrowserViewModel(repo, this)
+        advanceUntilIdle()
+        browser.searchFrom(source.bookSourceUrl, "小说")
+        advanceUntilIdle()
+        assertTrue(browser.uiState.value.isLoading)
+        browser.backToCategories()
+        result.complete(listOf(SourceBook(source.bookSourceUrl, "/late", "迟到的结果")))
+        advanceUntilIdle()
+        assertFalse(browser.uiState.value.isLoading)
+        assertTrue(browser.uiState.value.books.isEmpty())
+        assertEquals(null, browser.uiState.value.searchQuery)
+    }
+
+    @Test
     fun givenEmptySources_whenImport_thenListsSourcesWithoutOpeningOne() = runTest {
         val repo = SourceRepository()
         val viewModel = SourceBrowserViewModel(repo, this)

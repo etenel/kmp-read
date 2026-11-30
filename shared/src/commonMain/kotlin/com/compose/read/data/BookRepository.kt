@@ -58,6 +58,9 @@ interface BookRepository {
     /** 删除一本书及其章节。 */
     suspend fun deleteBook(bookId: String)
 
+    /** Emits source changes after imports, edits and backup restores. */
+    fun observeBookSources(): Flow<List<LegadoBookSource>> = kotlinx.coroutines.flow.emptyFlow()
+
     suspend fun getBookSources(): List<LegadoBookSource>
 
     suspend fun getBookSourceDefinition(sourceUrl: String): String

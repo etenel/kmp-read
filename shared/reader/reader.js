@@ -750,8 +750,9 @@ document.addEventListener('pointerdown', e => {
     pendingBoundary = null;
     dragging={id:e.pointerId,x:e.clientX,y:e.clientY,time:performance.now(),dir:0,progress:0,valid:false};
 });
-stage.addEventListener('pointermove', e => {
+document.addEventListener('pointermove', e => {
     if (!dragging || dragging.id!==e.pointerId) return;
+    if (e.buttons === 0) { cancelDrag(); return; }
     const dx=e.clientX-dragging.x, dy=e.clientY-dragging.y;
     if (!dragging.dir && Math.abs(dy)>10 && Math.abs(dy)>=Math.abs(dx)) { dragging=null; return; }
     if (scrolling()) return;
@@ -771,8 +772,11 @@ function release(e) {
     dragging=null;
     const dx=e.clientX-drag.x, dy=e.clientY-drag.y;
     if (!drag.dir) {
+        const box = stage.getBoundingClientRect();
+        // Capture can retarget a release outside the stage back to its original child.
+        if (!stage.contains(e.target) || e.clientX < box.left || e.clientX >= box.right ||
+            e.clientY < box.top || e.clientY >= box.bottom) return;
         if (Math.hypot(dx,dy)<8 && performance.now()-drag.time<400 && !window.getSelection()?.toString()) {
-            const box = stage.getBoundingClientRect();
             const x = (e.clientX-box.left)/box.width, y = (e.clientY-box.top)/box.height;
             if (x>=.28 && x<=.72 && y>=.20 && y<=.80) toggleControls();
             if (!scrolling() && (x<.28 || x>.72)) turn(x<.28 ? -1 : 1);
@@ -783,13 +787,16 @@ function release(e) {
     if (drag.valid) animate(drag.dir,drag.progress,finish?1:0,drag.y-stage.getBoundingClientRect().top);
     else if (finish) boundary(drag.dir);
 }
-stage.addEventListener('pointerup', release);
-stage.addEventListener('pointercancel', e => {
+document.addEventListener('pointerup', release);
+document.addEventListener('pointercancel', e => {
     if (dragging?.id === e.pointerId) cancelDrag();
 });
 document.addEventListener('lostpointercapture', e => {
     // The text also loses its implicit capture when a swipe transfers capture to the stage.
     if (dragging?.id === e.pointerId && !stage.hasPointerCapture(e.pointerId)) cancelDrag();
+});
+document.addEventListener('pointerout', e => {
+    if (dragging?.id === e.pointerId && e.relatedTarget === null) cancelDrag();
 });
 window.addEventListener('blur', cancelDrag);
 document.addEventListener('visibilitychange', () => { if (document.hidden) cancelDrag(); });

@@ -48,10 +48,12 @@ class LegadoSourceClient(
 ) {
     var stateStore: SourceStateStore = MemorySourceStateStore()
     private val scheduler = SourceRequestScheduler()
-    private val cookies = SourceCookies { stateStore }
+    private fun cookies(source: LegadoBookSource) = SourceCookies(source.bookSourceUrl) { stateStore }
     private val cookieInitializationLocks = Array(16) { Mutex() }
     internal var webRenderer: suspend (SourceWebRequest) -> SourceWebResponse = ::renderSourceWebPage
-    private val client = client
+    private val client = client.also {
+        require(it.pluginOrNull(HttpCookies) == null) { "书源 HTTP 客户端不能使用共享 Cookie 仓库" }
+    }
 
     private val detailResponses = linkedMapOf<DetailResponseKey, DetailResponse>()
     private val detailResponsesLock = Mutex()
@@ -67,19 +69,27 @@ class LegadoSourceClient(
         stateStore.put("source:${source.bookSourceUrl.length}:${source.bookSourceUrl}:login", BookSourceParser.json.encodeToString(values))
         val rule = source.loginUrl.trim()
         if (rule.startsWith("http://") || rule.startsWith("https://")) {
-            val result = openSourceLoginBrowser(rule, source.bookSourceName)
-            result.cookies.forEach { (url, value) -> cookies.add(url, listOf(value)) }
+            val result = loginBrowser(source, rule, source.bookSourceName)
+            result.cookies.forEach { (url, value) -> cookies(source).add(url, listOf(value)) }
         } else if (rule.isNotBlank()) {
             session.script(rule.removePrefix("@js:").removePrefix("<js>").removeSuffix("</js>"), session.input("", source.bookSourceUrl), resolveTemplates = false)
             session.script(action.ifBlank { "if (typeof login === 'function') login();" }, session.input("", source.bookSourceUrl))
         } else {
-            val result = openSourceLoginBrowser(source.bookSourceUrl, source.bookSourceName)
-            result.cookies.forEach { (url, value) -> cookies.add(url, listOf(value)) }
+            val result = loginBrowser(source, source.bookSourceUrl, source.bookSourceName)
+            result.cookies.forEach { (url, value) -> cookies(source).add(url, listOf(value)) }
         }
         if (source.loginCheckJs.isNotBlank()) session.script(source.loginCheckJs, session.input("", source.bookSourceUrl))
         detailResponsesLock.withLock { detailBooks.clear(); detailResponses.clear() }
         "登录操作已完成，可返回分类页重试"
     }
+
+    private suspend fun renderPage(source: LegadoBookSource, request: SourceWebRequest): SourceWebResponse =
+        webRenderer(request.copy(cookieScope = source.bookSourceUrl,
+            cookies = if (source.enabledCookieJar) cookies(source).snapshot() else emptyList()))
+
+    private suspend fun loginBrowser(source: LegadoBookSource, url: String, title: String): SourceBrowserResult =
+        openSourceLoginBrowser(SourceWebRequest(url, emptyMap(), cookieScope = source.bookSourceUrl,
+            cookies = cookies(source).snapshot()), title)
 
     suspend fun downloadSources(url: String): String {
         val resolved = resolveSourceUrl(url, url)
@@ -124,7 +134,7 @@ class LegadoSourceClient(
 
     suspend fun bookInfo(source: LegadoBookSource, book: SourceBook): SourceBook = withSession(source, book, "详情") { session ->
         val cacheKey = DetailResponseKey(source, book.bookUrl)
-        val reusable = source.header.isBlank() && !hasCookies(splitUrlOptions(book.bookUrl).first)
+        val reusable = source.header.isBlank() && !hasCookies(source, splitUrlOptions(book.bookUrl).first)
         if (reusable) detailResponsesLock.withLock { detailBooks[cacheKey]?.takeIf { it.second.elapsedNow() < 300.seconds }?.first }
             ?.let { return@withSession it }
         val page = fetch(source, book.bookUrl, source.bookSourceUrl, session = session)
@@ -152,7 +162,7 @@ class LegadoSourceClient(
 
     private suspend fun rememberDetail(source: LegadoBookSource, bookUrl: String, page: WebDocument) {
         val html = page.input.html
-        if (html.length > MAX_REUSABLE_DETAIL_CHARS || hasCookies(page.url)) return
+        if (html.length > MAX_REUSABLE_DETAIL_CHARS || hasCookies(source, page.url)) return
         val key = DetailResponseKey(source, bookUrl)
         detailResponsesLock.withLock {
             detailResponses.values.removeAll { it.savedAt.elapsedNow() >= DETAIL_MAX_AGE }
@@ -173,12 +183,12 @@ class LegadoSourceClient(
             if (tocUrl != null && tocUrl != cached.url) return@withLock null
             detailResponses.remove(key)
         } ?: return null
-        if (hasCookies(entry.url)) return null
+        if (hasCookies(source, entry.url)) return null
         // Each operation owns its own DOM; the handoff contains only immutable response text.
         return WebDocument(engine.input(entry.html, entry.url), entry.url, entry.url, entry.encoding)
     }
 
-    private suspend fun hasCookies(url: String): Boolean = cookies.header(url).isNotBlank()
+    private suspend fun hasCookies(source: LegadoBookSource, url: String): Boolean = cookies(source).header(url).isNotBlank()
 
     private fun bookInfo(source: LegadoBookSource, book: SourceBook, document: WebDocument): SourceBook {
         val rule = source.ruleBookInfo
@@ -432,20 +442,17 @@ class LegadoSourceClient(
         }
         val useWebView = options["webView"].sourceString() in setOf("true", "1")
         if (useWebView && method == "GET" && !route.enabled) {
-            if (source.enabledCookieJar && requestHeaders.keys.none { it.equals("Cookie", true) }) {
-                cookies.header(url).takeIf(String::isNotBlank)?.let { requestHeaders["Cookie"] = it }
-            }
-            val page = webRenderer(SourceWebRequest(url, requestHeaders, requestBody, method,
+            val page = renderPage(source, SourceWebRequest(url, requestHeaders, requestBody, method,
                 options["webJs"].sourceString().ifBlank { webScript }, options["webViewDelayTime"].sourceString().toLongOrNull() ?: 0,
                 sourceRegex = sourceRegex))
-            if (source.enabledCookieJar) page.cookies.forEach { (address, cookie) -> cookies.add(address, listOf(cookie)) }
+            if (source.enabledCookieJar) page.cookies.forEach { (address, cookie) -> cookies(source).add(address, listOf(cookie)) }
             return WebDocument(session.input(page.body, page.url), page.url, prepared, charset)
         }
         val timeout = options["timeout"].sourceString().toLongOrNull()?.coerceIn(1_000, 120_000) ?: 30_000L
         val retries = options["retry"].sourceString().toIntOrNull()?.coerceIn(0, 3) ?: 0
         suspend fun perform(): SourceHttpResponse = scheduler.request(source) {
             requestPage(url, method, requestHeaders, requestBody, isJsonBody, charset, timeout,
-                followRedirects = options["followRedirects"].sourceString() != "false", useCookies = source.enabledCookieJar, route = route)
+                followRedirects = options["followRedirects"].sourceString() != "false", cookieJar = cookies(source).takeIf { source.enabledCookieJar }, route = route)
         }
         var response: SourceHttpResponse? = null
         for (attempt in 0..retries) {
@@ -465,9 +472,9 @@ class LegadoSourceClient(
         val decoded = if (method == "HEAD" || responseBytes.isEmpty()) DecodedSourcePage("", charset)
             else decodeSourcePage(responseBytes, received.headers["Content-Type"].orEmpty(), charset, previousEncoding)
         if (useWebView) {
-            val page = webRenderer(SourceWebRequest(finalUrl, requestHeaders, script = options["webJs"].sourceString().ifBlank { webScript },
+            val page = renderPage(source, SourceWebRequest(finalUrl, requestHeaders, script = options["webJs"].sourceString().ifBlank { webScript },
                 delayMillis = options["webViewDelayTime"].sourceString().toLongOrNull() ?: 0, html = decoded.text, sourceRegex = sourceRegex))
-            if (source.enabledCookieJar) page.cookies.forEach { (address, cookie) -> cookies.add(address, listOf(cookie)) }
+            if (source.enabledCookieJar) page.cookies.forEach { (address, cookie) -> cookies(source).add(address, listOf(cookie)) }
             return WebDocument(session.input(page.body, page.url), page.url, prepared, decoded.encoding)
         }
         // 详情页也可直接充当目录页。重放时保留 POST/请求头等参数，并以重定向后的地址为准。
@@ -541,8 +548,8 @@ class LegadoSourceClient(
             } else if (method == "loginBrowser") {
                 check(interactive) { "请先在书源管理中打开登录" }
                 kotlinx.coroutines.runBlocking(operationContext) {
-                    val result = openSourceLoginBrowser(splitUrlOptions(arguments.first().sourceString()).first, arguments.getOrNull(1).sourceString())
-                    result.cookies.forEach { (url, value) -> cookies.add(url, listOf(value)) }
+                    val result = loginBrowser(source, splitUrlOptions(arguments.first().sourceString()).first, arguments.getOrNull(1).sourceString())
+                    result.cookies.forEach { (url, value) -> cookies(source).add(url, listOf(value)) }
                     kotlinx.serialization.json.buildJsonObject { put("url", JsonPrimitive(result.url)); put("body", JsonPrimitive(result.body)) }
                 }
             } else sourceExtension(source, method, arguments, operationContext, session)
@@ -594,16 +601,15 @@ class LegadoSourceClient(
             "webView", "webViewGetSource", "webViewGetOverrideUrl" -> JsonPrimitive(kotlinx.coroutines.runBlocking(operationContext) {
                 val url = resolveSourceUrl(session.currentBaseUrl, args.getOrNull(1).sourceString().ifBlank { session.currentBaseUrl })
                 val headers = sourceHeaders(if (SourceRuleSession.startsWithScript(source.header)) session.template(source.header, url) else source.header).toMutableMap()
-                if (source.enabledCookieJar && headers.keys.none { it.equals("Cookie", true) }) cookies.header(url).takeIf(String::isNotBlank)?.let { headers["Cookie"] = it }
                 if (sameOrigin(source.bookSourceUrl, url)) stateStore.get("source:${source.bookSourceUrl.length}:${source.bookSourceUrl}:loginHeader")?.let { headers.putAll(sourceHeaders(it)) }
                 else headers.keys.removeAll { it.lowercase() in credentialHeaders }
-                val page = webRenderer(SourceWebRequest(url, headers,
+                val page = renderPage(source, SourceWebRequest(url, headers,
                     script = args.getOrNull(2).sourceString(), html = args.firstOrNull()?.sourceString()?.takeIf(String::isNotBlank),
                     sourceRegex = if (method == "webViewGetSource") args.getOrNull(3).sourceString() else "",
                     overrideUrlRegex = if (method == "webViewGetOverrideUrl") args.getOrNull(3).sourceString() else "",
                     cacheFirst = args.getOrNull(if (method == "webView") 3 else 4).sourceString() == "true",
                     delayMillis = args.getOrNull(5).sourceString().toLongOrNull() ?: 0))
-                if (source.enabledCookieJar) page.cookies.forEach { (address, cookie) -> cookies.add(address, listOf(cookie)) }
+                if (source.enabledCookieJar) page.cookies.forEach { (address, cookie) -> cookies(source).add(address, listOf(cookie)) }
                 page.body
             })
             "sleep" -> kotlinx.coroutines.runBlocking(operationContext) {
@@ -612,9 +618,9 @@ class LegadoSourceClient(
             "cookieGet", "getCookie", "removeCookie", "cookieSet" -> kotlinx.coroutines.runBlocking(operationContext) {
                 val url = args.firstOrNull().sourceString().ifBlank { source.bookSourceUrl }
                 when (method) {
-                    "removeCookie" -> { cookies.remove(url); kotlinx.serialization.json.JsonNull }
-                    "cookieSet" -> { cookies.add(url, args.getOrNull(1).sourceString().split(';').filter { '=' in it }.map { it.trim() + "; Path=/" }); kotlinx.serialization.json.JsonNull }
-                    else -> JsonPrimitive(cookies.header(url, args.getOrNull(1)?.sourceString()))
+                    "removeCookie" -> { cookies(source).remove(url); kotlinx.serialization.json.JsonNull }
+                    "cookieSet" -> { cookies(source).add(url, args.getOrNull(1).sourceString().split(';').filter { '=' in it }.map { it.trim() + "; Path=/" }); kotlinx.serialization.json.JsonNull }
+                    else -> JsonPrimitive(cookies(source).header(url, args.getOrNull(1)?.sourceString(), includeHttpOnly = false))
                 }
             }
             "md5Encode", "md5Encode16", "digestHex", "HMacHex" -> JsonPrimitive(sourceDigest(method, args.map { it.sourceString() }))
@@ -655,20 +661,20 @@ class LegadoSourceClient(
             }
         }
         val names = matches.map { it.groupValues[4] }.distinct()
-        suspend fun missing(): List<String> = names.filter { cookies.header(request.toString(), it, includeHttpOnly = false).isBlank() }
+        suspend fun missing(): List<String> = names.filter { cookies(source).header(request.toString(), it, includeHttpOnly = false).isBlank() }
         if (missing().isNotEmpty() && source.enabledCookieJar) {
             val origin = URLBuilder().takeFrom(request).apply { encodedPath = "/"; parameters.clear(); fragment = "" }.buildString()
             cookieInitializationLocks[(origin.hashCode() and Int.MAX_VALUE) % cookieInitializationLocks.size].withLock {
                 if (missing().isNotEmpty()) {
-                    val headers = cookies.header(origin).takeIf(String::isNotBlank)?.let { mapOf("Cookie" to it) }.orEmpty()
-                    val page = try { webRenderer(SourceWebRequest(origin, headers, delayMillis = 250, waitForCookies = names)) }
+                    val headers = emptyMap<String, String>()
+                    val page = try { renderPage(source, SourceWebRequest(origin, headers, delayMillis = 250, waitForCookies = names)) }
                     catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         throw IllegalStateException("网站 Cookie 初始化超时，请先在该站搜索或完成网页登录后重试", timeout)
                     }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (error: Exception) { throw IllegalStateException("网站 Cookie 初始化失败，请先在该站搜索或完成网页登录后重试", error) }
-                    page.cookies.forEach { (address, value) -> cookies.add(address, listOf(value)) }
+                    page.cookies.forEach { (address, value) -> cookies(source).add(address, listOf(value)) }
                 }
             }
         }
@@ -677,7 +683,7 @@ class LegadoSourceClient(
         return buildString {
             var end = 0
             for (match in matches) {
-                val value = cookies.header(request.toString(), match.groupValues[4], includeHttpOnly = false)
+                val value = cookies(source).header(request.toString(), match.groupValues[4], includeHttpOnly = false)
                 append(template, end, match.range.first).append(encodeSourceValue(value, SourceEncoding.UTF8))
                 end = match.range.last + 1
             }
@@ -687,7 +693,7 @@ class LegadoSourceClient(
 
     private suspend fun requestPage(
         url: String, method: String, requestHeaders: Map<String, String>, body: String, jsonBody: Boolean,
-        charset: SourceEncoding, timeoutMillis: Long = 30_000, followRedirects: Boolean = true, useCookies: Boolean = true,
+        charset: SourceEncoding, timeoutMillis: Long = 30_000, followRedirects: Boolean = true, cookieJar: SourceCookies? = null,
         route: SourceRoute = SourceRoute(),
     ): SourceHttpResponse {
         var target = url
@@ -695,8 +701,8 @@ class LegadoSourceClient(
         var forwardedHeaders = requestHeaders
         repeat(11) {
             val outgoing = forwardedHeaders.toMutableMap()
-            if (useCookies && outgoing.keys.none { it.equals("Cookie", true) }) {
-                cookies.header(target).takeIf(String::isNotEmpty)?.let { outgoing["Cookie"] = it }
+            if (cookieJar != null && outgoing.keys.none { it.equals("Cookie", true) }) {
+                cookieJar.header(target).takeIf(String::isNotEmpty)?.let { outgoing["Cookie"] = it }
             }
             if (outgoing.keys.none { it.equals("User-Agent", true) }) outgoing["User-Agent"] = "Mozilla/5.0 kmpRead/1.0"
             if (currentMethod in bodyMethods && outgoing.keys.none { it.equals("Content-Type", true) }) {
@@ -718,7 +724,7 @@ class LegadoSourceClient(
                     received.call.request.headers.entries().associate { it.key to it.value.joinToString(", ") },
                     received.status, received.headers, received.body())
             }
-            if (useCookies) cookies.add(response.url, response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
+            cookieJar?.add(response.url, response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
             val status = response.status.value
             if (status !in redirectStatuses || !followRedirects) return response
             val location = response.headers["Location"] ?: error("网站重定向未提供目标地址")

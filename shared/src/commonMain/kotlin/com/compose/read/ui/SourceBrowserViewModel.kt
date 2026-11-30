@@ -79,7 +79,16 @@ class SourceBrowserViewModel(
     val uiState = state.asStateFlow()
     private var failedPage: Int? = null
 
-    init { reload() }
+    init {
+        reload()
+        scope.launch {
+            repository.observeBookSources().collect { sources ->
+                val current = state.value
+                state.value = current.copy(sources = sources,
+                    remoteCategoryOptions = current.remoteCategoryOptions.filterKeys { it in sources })
+            }
+        }
+    }
 
     fun reload() = perform {
         state.value = state.value.copy(sources = repository.getBookSources())
@@ -248,8 +257,21 @@ class SourceBrowserViewModel(
 
     fun search(key: String) {
         if (key.isBlank()) return
-        perform {
+        performListing {
             state.value = state.value.copy(selectedCategory = null, searchQuery = key.trim())
+            loadPage(1)
+        }
+    }
+
+    fun searchFrom(url: String, key: String) {
+        if (key.isBlank()) return
+        performListing {
+            val source = state.value.sources.firstOrNull { it.bookSourceUrl == url }
+            require(source != null && source.enabled && source.searchUrl.isNotBlank()) { "此书源无法搜索" }
+            // Searching must not wait for (or require) discovery categories.
+            failedPage = null
+            state.value = state.value.copy(selectedSourceUrl = url, selectedCategory = null,
+                categories = emptyList(), categoryNotice = null, searchQuery = key.trim())
             loadPage(1)
         }
     }
@@ -259,7 +281,7 @@ class SourceBrowserViewModel(
     }
 
     fun exploreFrom(url: String, category: ExploreCategory) = performListing {
-        if (url != state.value.selectedSourceUrl) select(url)
+        if (url != state.value.selectedSourceUrl || category !in state.value.categories) select(url)
         openCategory(category)
     }
 

@@ -4,6 +4,7 @@ import com.compose.read.model.*
 import com.compose.read.source.LegadoRuleEngine
 import com.fleeksoft.ksoup.Ksoup
 import com.fleeksoft.ksoup.parser.Parser
+import io.ktor.http.decodeURLPart
 import io.ktor.util.hex
 import io.ktor.util.sha1
 
@@ -17,17 +18,17 @@ internal object EpubBookParser {
         val zip = EpubArchive(bytes)
         val container = xml(zip.read("META-INF/container.xml").decodeToString())
         val packagePath = requireNotNull(container.getElementsByTag("rootfile").firstOrNull()?.attr("full-path")) { "EPUB 缺少 package 文件" }
-        val opf = xml(zip.read(packagePath).decodeToString())
+        val opf = xml(zip.read(resolvePath("", packagePath)).decodeToString())
         val title = opf.getElementsByTag("dc:title").firstOrNull()?.text()?.ifBlank { fallbackTitle } ?: fallbackTitle
         val author = opf.getElementsByTag("dc:creator").joinToString("、") { it.text() }
         val manifest = opf.getElementsByTag("item").associateBy { it.attr("id") }
-        val base = packagePath.substringBeforeLast('/', "")
+        val base = resolvePath("", packagePath).substringBeforeLast('/', "")
         val id = "epub:" + hex(sha1(bytes))
         val engine = LegadoRuleEngine()
         val chapters = opf.getElementsByTag("itemref").filter { it.attr("linear") != "no" }.mapNotNull { item ->
             val entry = manifest[item.attr("idref")] ?: error("EPUB 目录引用缺失")
             if (entry.attr("media-type") !in setOf("application/xhtml+xml", "text/html")) return@mapNotNull null
-            val path = normalizePath((if (base.isEmpty()) "" else "$base/") + entry.attr("href").substringBefore('#'))
+            val path = resolvePath(base, entry.attr("href"))
             val html = zip.read(path).decodeToString()
             val document = Ksoup.parse(html)
             val name = document.selectFirst("h1,h2,h3,title")?.text()?.takeIf(String::isNotBlank) ?: "章节"
@@ -38,6 +39,11 @@ internal object EpubBookParser {
         return EpubBook(Book(id, title, author, source = BookSource.LOCAL), chapters)
     }
     private fun xml(text: String) = Ksoup.parse(html = text, baseUri = "", parser = Parser.xmlParser())
+    private fun resolvePath(base: String, href: String): String {
+        val path = href.substringBefore('#').substringBefore('?').decodeURLPart()
+        require(!path.startsWith('/') && ':' !in path && '\\' !in path) { "EPUB 资源路径无效" }
+        return normalizePath((if (base.isEmpty()) "" else "$base/") + path)
+    }
     private fun normalizePath(path: String): String {
         val parts = mutableListOf<String>()
         for (part in path.split('/')) when (part) { "", "." -> Unit; ".." -> { require(parts.isNotEmpty()); parts.removeAt(parts.lastIndex) }; else -> parts += part }

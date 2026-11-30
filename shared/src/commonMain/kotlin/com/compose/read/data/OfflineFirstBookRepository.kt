@@ -98,11 +98,19 @@ class OfflineFirstBookRepository(
         require(backup.format == "kmpRead" && backup.version == 1) { "不支持的备份格式" }
         require(backup.books.map { it.book.id }.distinct().size == backup.books.size) { "备份含重复书籍" }
         val sources = backup.sources.flatMap(BookSourceParser::parseEntries)
+        val chapterIds = mutableSetOf<String>()
         backup.books.forEach { item ->
+            require(item.chapters.all { chapterIds.add(it.id) }) { "备份含重复章节 ID" }
             require(item.chapters.all { it.bookId == item.book.id } && item.chapters.map { it.id }.distinct().size == item.chapters.size) { "备份章节关系无效" }
             require(item.book.lastReadChapterId == null || item.chapters.any { it.id == item.book.lastReadChapterId }) { "备份阅读位置无效" }
         }
         queries.transactionWithResult {
+            backup.books.forEach { item ->
+                item.chapters.forEach { chapter ->
+                    val existing = queries.selectChapterById(chapter.id).executeAsOneOrNull()
+                    require(existing == null || existing.book_id == chapter.bookId) { "备份章节 ID 与本地其他书籍冲突" }
+                }
+            }
             var added = 0
             sources.forEach { entry -> if (queries.selectBookSource(entry.source.bookSourceUrl).executeAsOneOrNull() == null)
                 queries.insertBookSource(entry.source.bookSourceUrl, entry.source.bookSourceName, entry.definition.toString()) }
@@ -189,6 +197,11 @@ class OfflineFirstBookRepository(
             queries.selectChapterById(chapter.id).executeAsOneOrNull()?.toModel()
     }
     }
+
+    override fun observeBookSources(): Flow<List<LegadoBookSource>> =
+        queries.selectBookSources().asFlow().mapToList(ioDispatcher)
+            .map { rows -> rows.map { BookSourceParser.parse(it.definition).single() } }
+            .distinctUntilChanged()
 
     override suspend fun getBookSources(): List<LegadoBookSource> = withContext(ioDispatcher) {
         queries.selectBookSources().executeAsList().map { BookSourceParser.parse(it.definition).single() }

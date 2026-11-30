@@ -1,5 +1,6 @@
 # Book-source application checks
 
+- Android WebView checks require a system WebView supporting `MULTI_PROFILE` and `GET_COOKIE_INFO`. Source profiles isolate cookies and web storage; older engines show an update message instead of sharing credentials. The legacy global Cookie jar is intentionally not migrated, so existing website sessions must sign in again.
 - Android: build `:androidApp:assembleDebugAndroidTest` and run `BookSourceRequestTest` with AndroidJUnitRunner. Its HTTP fixtures run inside the device; no external website is required.
 - iOS: run `python3 scripts/qa/source_fixture.py` on the development Mac. Add `SourceCompatibilityUITests.swift` to an XCTest UI test target, install the current `orgIdentifier.iosApp` build on a simulator, and run the target. The test imports five `000 QA …` sources and checks their generated categories. Use a test simulator and remove these five sources after the run; existing books are not needed by the test.
 - Shared: `./gradlew :shared:allTests` runs the script, parser, timeout, and native transport tests. Native transport tests create their own loopback server and include cancellation and legacy GBK URL bytes.
@@ -44,4 +45,4 @@ Serve `shared/reader` on `http://127.0.0.1:18093` and run `ReaderFirstFrameCheck
 
 With the same server, run `ReaderNavigationCheck.js` to check the persistent progress footer, overlay toolbar and direct next-chapter navigation in all four reading modes. The check delays the adjacent chapter and verifies the last chapter disables the button.
 
-Run `ReaderTouchCheck.js` in Chromium with the same server to check taps and swipes when WebView labels a finger non-primary, cancellation during a turn, and recovery on the next touch.
+Run `ReaderTouchCheck.js` in Chromium with the same server. It uses CDP `Input.dispatchTouchEvent` and is not a Firefox/WebKit test. It checks non-primary taps and swipes, cancellation, releases outside the reading area, long presses, and recovery on the next touch. Cancellation discards the pending turn and cleans up its animation; it does not commit a page or chapter change. `touchCancel` terminates the active contacts, so that branch deliberately does not send an additional `touchEnd`. Progress is compared exactly, and capture IDs come from DOM events rather than reader implementation variables.

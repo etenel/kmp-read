@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,6 +25,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,7 +61,7 @@ fun DiscoveryScreen(viewModel: SourceBrowserViewModel, onBack: () -> Unit, onOpe
     var showMenu by remember { mutableStateOf(false) }
     val source = state.sources.firstOrNull { it.bookSourceUrl == state.selectedSourceUrl }
     val editable = state.sources.firstOrNull { it.bookSourceUrl == expandedUrl } ?: source
-    val results = state.selectedCategory
+    val results = state.selectedCategory?.title ?: state.searchQuery?.let { "搜索：$it" }
     val sourceList = rememberLazyListState()
     key(state.selectedSourceUrl, results) {
         val categoryList = rememberLazyListState()
@@ -69,7 +71,7 @@ fun DiscoveryScreen(viewModel: SourceBrowserViewModel, onBack: () -> Unit, onOpe
             DiscoveryDetailsPage(book, source?.bookSourceName, state, viewModel, onOpenBook)
         } else if (results != null) {
             BackHandler { viewModel.backToCategories() }
-            Scaffold(topBar = { DiscoveryTopBar(results.title, viewModel::backToCategories) }) { padding ->
+            Scaffold(topBar = { DiscoveryTopBar(results, viewModel::backToCategories) }) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
                     if (state.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     LazyColumn(
@@ -184,6 +186,19 @@ fun DiscoveryScreen(viewModel: SourceBrowserViewModel, onBack: () -> Unit, onOpe
                                 Text(if (expanded) "⌃" else "⌄", style = MaterialTheme.typography.titleLarge)
                             }
                             if (expanded) {
+                                if (item.enabled && item.searchUrl.isNotBlank()) {
+                                    var query by rememberSaveable(item.bookSourceUrl) { mutableStateOf("") }
+                                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedTextField(value = query, onValueChange = { query = it },
+                                            modifier = Modifier.weight(1f), singleLine = true,
+                                            label = { Text("书名或作者") },
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                            keyboardActions = KeyboardActions(onSearch = { viewModel.searchFrom(item.bookSourceUrl, query) }))
+                                        Button(enabled = query.isNotBlank() && !state.isLoading,
+                                            onClick = { viewModel.searchFrom(item.bookSourceUrl, query) }) { Text("搜索") }
+                                    }
+                                }
                                 val options = state.categoryOptions(item)
                                 if (options.isLoading) {
                                     Text("正在读取分类…", Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)

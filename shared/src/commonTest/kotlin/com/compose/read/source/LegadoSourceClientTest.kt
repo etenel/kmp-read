@@ -40,9 +40,9 @@ class LegadoSourceClientTest {
                 assertEquals("a&b", request.url.parameters["token"])
                 respond("""<div class="book"><a href="/book">测试小说</a></div>""")
             }
-        }) { install(io.ktor.client.plugins.cookies.HttpCookies) }
+        })
         val client = LegadoSourceClient(http)
-        client.downloadSources("https://books.test/seed")
+        client.search(source.copy(searchUrl = "/seed"), "seed")
         val books = client.explore(source, "/category?token={{cookie.getKey('https://books.test','_csrfToken')}}")
         assertEquals("测试小说", books.single().name)
         assertFailsWith<IllegalArgumentException> {

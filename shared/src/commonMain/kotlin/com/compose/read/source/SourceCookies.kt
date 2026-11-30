@@ -9,16 +9,18 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 
 /** Cookie attributes are retained across restarts, including host-only scope and expiration. */
-internal class SourceCookies(private val store: () -> SourceStateStore) {
-    private val mutex = Mutex()
+internal class SourceCookies(sourceUrl: String, private val store: () -> SourceStateStore) {
+    // The legacy global jar cannot be safely attributed to a source; never migrate it.
+    private val storageKey = "http.cookies:${sourceUrl.length}:$sourceUrl"
+    private companion object { val mutex = Mutex() }
     @Serializable private data class Saved(
         val name: String, val value: String, val domain: String, val path: String,
         val secure: Boolean, val httpOnly: Boolean, val hostOnly: Boolean, val expires: Long?,
     )
-    private fun load(): List<Saved> = store().get("http.cookies")?.let {
+    private fun load(): List<Saved> = store().get(storageKey)?.let {
         runCatching { BookSourceParser.json.decodeFromString<List<Saved>>(it) }.getOrNull()
     }.orEmpty().filter { it.expires == null || it.expires > GMTDate().timestamp }
-    private fun save(values: List<Saved>) { store().put("http.cookies", BookSourceParser.json.encodeToString(values.takeLast(500))) }
+    private fun save(values: List<Saved>) { store().put(storageKey, BookSourceParser.json.encodeToString(values.takeLast(500))) }
     private fun site(url: String): Url = Url(sourceTransportUrl(
         if ("://" in url) url else "https://${url.removePrefix("//")}",
     ))
@@ -51,5 +53,17 @@ internal class SourceCookies(private val store: () -> SourceStateStore) {
         }
         save(values)
     }
+    suspend fun snapshot(): List<Pair<String, String>> = mutex.withLock {
+        load().map { cookie ->
+            "${if (cookie.secure) "https" else "http"}://${cookie.domain}${cookie.path}" to buildString {
+                append("${cookie.name}=${cookie.value}; Path=${cookie.path}")
+                if (!cookie.hostOnly) append("; Domain=${cookie.domain}")
+                if (cookie.secure) append("; Secure")
+                if (cookie.httpOnly) append("; HttpOnly")
+                cookie.expires?.let { append("; Expires=${GMTDate(it).toHttpDate()}") }
+            }
+        }
+    }
+
     suspend fun remove(url: String) = mutex.withLock { val host = site(url).host; save(load().filterNot { it.domain == host || host.endsWith(".${it.domain}") }) }
 }

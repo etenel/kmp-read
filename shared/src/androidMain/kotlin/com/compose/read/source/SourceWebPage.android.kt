@@ -16,13 +16,13 @@ internal actual suspend fun renderSourceWebPage(request: SourceWebRequest): Sour
         val navigation = request.overrideUrlRegex.takeIf(String::isNotBlank)?.let(::Regex)
         val view = WebView(requireNotNull(appContext) { "网页运行环境尚未初始化" })
         try {
+            val manager = configureSourceCookies(view, request)
             view.settings.javaScriptEnabled = true
             view.settings.domStorageEnabled = true
             view.settings.allowFileAccess = false
             view.settings.allowContentAccess = false
             view.settings.cacheMode = if (request.cacheFirst) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
             view.settings.userAgentString = request.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: view.settings.userAgentString
-            val manager = CookieManager.getInstance()
             request.headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value?.split(';')?.forEach { pair ->
                 suspendCancellableCoroutine { ready -> manager.setCookie(request.url, pair.trim()) { if (ready.isActive) ready.resume(Unit) } }
             }
@@ -32,9 +32,7 @@ internal actual suspend fun renderSourceWebPage(request: SourceWebRequest): Sour
                     if (!continuation.isActive) return
                     val url = view.url?.takeUnless { it == "about:blank" } ?: request.url
                     manager.flush()
-                    val cookies = listOf(request.url, url).distinct().flatMap { address ->
-                        manager.getCookie(address)?.split(';')?.map { address to (it.trim() + "; Path=/") }.orEmpty()
-                    }
+                    val cookies = sourceBrowserCookies(manager, listOf(request.url, url))
                     continuation.resume(SourceWebResponse(body, url, cookies))
                 }
                 fun fail(message: String) { if (continuation.isActive) continuation.resumeWithException(IllegalStateException(message)) }

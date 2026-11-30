@@ -1,5 +1,6 @@
 package com.compose.read.android
 
+import com.compose.read.source.ContentRule
 import com.compose.read.source.BookListRule
 import com.compose.read.source.LegadoBookSource
 import com.compose.read.source.LegadoSourceClient
@@ -12,12 +13,56 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import androidx.test.platform.app.InstrumentationRegistry
 import com.compose.read.db.initDatabase
 import java.net.ServerSocket
 import kotlin.concurrent.thread
 
 class BookSourceRequestTest {
+    @Test
+    fun givenSecureHttpOnlyCookie_whenRenderingWebView_thenPreservesAttributesAndSourceIsolation() = runBlocking {
+        initDatabase(InstrumentationRegistry.getInstrumentation().targetContext)
+        val received = mutableListOf<Pair<String, String?>>()
+        val http = HttpClient(MockEngine { request ->
+            received += request.url.toString() to request.headers["Cookie"]
+            if (request.method.value == "POST") respond("<p>已登录</p>", headers = headersOf("Set-Cookie", listOf(
+                "session=secret; Path=/private; Secure; HttpOnly; Expires=Wed, 01 Jan 2042 00:00:00 GMT",
+                "visible=public; Path=/private; Secure",
+                "sharedSession=shared; Domain=cookie-fixture.test; Path=/private; Secure"
+            ))) else respond("ok")
+        })
+        try {
+            val client = LegadoSourceClient(http)
+            // Profiles persist across test runs, so each run owns a fresh source identity.
+            val owner = LegadoBookSource("https://cookie-owner-${System.nanoTime()}.test", "Cookie 测试",
+                ruleContent = ContentRule(content = "p@text"))
+            assertEquals("已登录", client.content(owner,
+                """https://cookie-fixture.test/private/login,{"method":"POST","body":"x","webView":true}"""))
+            val readCookies = """@js:
+                var scriptValue=cookie.getCookie('https://cookie-fixture.test/private');
+                java.ajax('https://cookie-fixture.test/private');
+                java.ajax('http://cookie-fixture.test/private');
+                java.ajax('https://cookie-fixture.test/public');
+                java.ajax('https://sub.cookie-fixture.test/private');
+                [{title:scriptValue,url:'/book'}];
+            """.trimIndent()
+            val scriptCookies = client.loadExploreCategories(owner.copy(exploreUrl = readCookies)).single().title
+            assertTrue(scriptCookies.contains("visible=public"))
+            assertTrue(scriptCookies.contains("sharedSession=shared"), "Browser round-trip cookies: $scriptCookies")
+            assertTrue(!scriptCookies.contains("session="))
+            assertTrue(received[1].second.orEmpty().contains("session=secret"))
+            assertEquals(null, received[2].second)
+            assertEquals(null, received[3].second)
+            assertEquals("sharedSession=shared", received[4].second)
+            val foreign = owner.copy(bookSourceUrl = owner.bookSourceUrl + "/unrelated", exploreUrl = """@js:
+                var value=java.webView('<p>test</p>','https://cookie-fixture.test/private','document.cookie');
+                [{title:'cookies:'+value,url:'/book'}];
+            """.trimIndent())
+            assertEquals("cookies:", client.loadExploreCategories(foreign).single().title)
+        } finally { http.close() }
+    }
+
     @Test
     fun givenJavaScriptRenderedPage_whenSourceRequestsWebView_thenParsesRenderedBooks() = runBlocking {
         initDatabase(InstrumentationRegistry.getInstrumentation().targetContext)
@@ -37,7 +82,7 @@ class BookSourceRequestTest {
                             write(html); flush()
                         }
                     }
-                } catch (error: Exception) { if (!server.isClosed) throw error }
+                } catch (error: Exception) { if (!server.isClosed && error !is java.net.SocketException) throw error }
             }
         }
         try {
@@ -109,7 +154,7 @@ class BookSourceRequestTest {
                         write(body); flush()
                     }
                 }
-            } catch (error: Exception) { if (!server.isClosed) throw error }
+            } catch (error: Exception) { if (!server.isClosed && error !is java.net.SocketException) throw error }
         }
         try { action("http://127.0.0.1:${server.localPort}") } finally { server.close(); worker.join(5_000) }
     }

@@ -11,6 +11,22 @@ class TxtBookParserTest {
     private val parser = TxtBookParser()
 
     @Test
+    fun givenOpeningTextBeforeHeading_whenParse_thenPreservesItAsIntroduction() {
+        val parsed = parser.parse("开场正文。\n\n第一章 起点\n后续正文。", "样书")
+        assertEquals(listOf("序言", "第一章 起点"), parsed.chapters.map { it.title })
+        assertEquals(listOf("开场正文。", "后续正文。"), parsed.chapters.map { it.content })
+        assertEquals(listOf(0, 1), parsed.chapters.map { it.index })
+        assertEquals(listOf("local:样书:0", "local:样书:1"), parsed.chapters.map { it.id })
+    }
+
+    @Test
+    fun givenOnlyWhitespaceBeforeHeading_whenParse_thenDoesNotCreateEmptyIntroduction() {
+        val parsed = parser.parse("  \n\n第一章 起点\n正文。", "样书")
+        assertEquals(1, parsed.chapters.size)
+        assertEquals("正文。", parsed.chapters.single().content)
+    }
+
+    @Test
     fun givenMarkedText_whenParse_thenSplitsIntoChapters() {
         val content = """
             第一章 起

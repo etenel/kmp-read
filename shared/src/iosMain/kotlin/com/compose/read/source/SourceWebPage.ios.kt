@@ -14,13 +14,14 @@ internal actual suspend fun renderSourceWebPage(request: SourceWebRequest): Sour
     withTimeout(30_000) {
         val resource = request.sourceRegex.takeIf(String::isNotBlank)?.let(::Regex)
         val navigation = request.overrideUrlRegex.takeIf(String::isNotBlank)?.let(::Regex)
-        val configuration = WKWebViewConfiguration()
+        val configuration = sourceBrowserConfiguration(request.cookieScope)
         val view = WKWebView(CGRectZero.readValue(), configuration)
         var delegate: WKNavigationDelegateProtocol? = null
         var messageHandler: WKScriptMessageHandlerProtocol? = null
         try {
             view.customUserAgent = request.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
             val cookieStore = configuration.websiteDataStore.httpCookieStore
+            seedSourceCookies(cookieStore, request)
             val host = NSURL(string = request.url)?.host ?: error("网页地址无效")
             request.headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value?.split(';')?.forEach { pair ->
                 val name = pair.substringBefore('=').trim()
@@ -45,14 +46,7 @@ internal actual suspend fun renderSourceWebPage(request: SourceWebRequest): Sour
                         val hosts = listOf(request.url, finalUrl).mapNotNull { NSURL(string = it)?.host }
                         val cookies = values.orEmpty().filterIsInstance<NSHTTPCookie>().filter { cookie ->
                             hosts.any { it == cookie.domain.trimStart('.') || it.endsWith(".${cookie.domain.trimStart('.')}") }
-                        }.map { cookie ->
-                            "${if (cookie.secure) "https" else "http"}://${cookie.domain.trimStart('.')}${cookie.path}" to buildString {
-                                append("${cookie.name}=${cookie.value}; Path=${cookie.path}")
-                                if (cookie.domain.startsWith('.')) append("; Domain=${cookie.domain}")
-                                if (cookie.secure) append("; Secure")
-                                if (cookie.HTTPOnly) append("; HttpOnly")
-                            }
-                        }
+                        }.map(::sourceCookieHeader)
                         continuation.resume(SourceWebResponse(body, finalUrl, cookies))
                     }
                 }

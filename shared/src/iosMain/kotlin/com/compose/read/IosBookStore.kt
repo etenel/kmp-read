@@ -128,7 +128,7 @@ class IosBookStore(private val repository: BookRepository) {
     fun removeDownload(bookId: String) { libraryTools.removeQueued(bookId) }
     fun clearCache(bookId: String) { libraryTools.clear(bookId) }
     fun exportBackup(onResult: (String) -> Unit) { libraryTools.export(onResult) }
-    fun restoreBackup(json: String) { libraryTools.restore(json); sourceBrowser.reload() }
+    fun restoreBackup(json: String) { libraryTools.restore(json) }
     fun uploadBackup(url: String, user: String, password: String) { libraryTools.upload(url, user, password) }
     fun downloadBackup(url: String, user: String, password: String) { libraryTools.download(url, user, password) }
     fun importEpub(base64: String, fileName: String, completion: (Boolean, String?) -> Unit) {
@@ -187,6 +187,7 @@ class IosBookStore(private val repository: BookRepository) {
     fun selectSource(url: String) { sourceBrowser.selectSource(url) }
     fun deleteSelectedSource() { sourceBrowser.deleteSelectedSource() }
     fun deleteSources(urls: List<String>) { sourceBrowser.deleteSources(urls) }
+    fun searchBooksFrom(url: String, key: String) { sourceBrowser.searchFrom(url, key) }
     fun searchBooks(key: String) { sourceBrowser.search(key) }
     fun exploreBooks(category: ExploreCategory) { sourceBrowser.explore(category) }
     fun exploreFrom(url: String, category: ExploreCategory) { sourceBrowser.exploreFrom(url, category) }

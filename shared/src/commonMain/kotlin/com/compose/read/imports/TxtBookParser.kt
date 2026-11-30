@@ -25,9 +25,14 @@ class TxtBookParser {
         val chapters = if (boundaries.isEmpty()) {
             listOf(Chapter(id = "$bookId:0", bookId = bookId, index = 0, title = fileName, content = normalized.trim()))
         } else {
-            boundaries.mapIndexed { index, boundary ->
-                val end = if (index + 1 < boundaries.size) boundaries[index + 1].start else normalized.length
-                val title = boundaries[index].title
+            val prefix = normalized.substring(0, boundaries.first().start).trim()
+            val introduction = if (prefix.isEmpty()) emptyList() else listOf(
+                Chapter(id = "$bookId:0", bookId = bookId, index = 0, title = "序言", content = prefix)
+            )
+            introduction + boundaries.mapIndexed { boundaryIndex, boundary ->
+                val index = boundaryIndex + introduction.size
+                val end = if (boundaryIndex + 1 < boundaries.size) boundaries[boundaryIndex + 1].start else normalized.length
+                val title = boundary.title
                 val titleEnd = normalized.indexOf('\n', boundary.start)
                 val bodyStart = if (titleEnd < 0) end else (titleEnd + 1).coerceAtMost(end)
                 val body = normalized.substring(bodyStart, end).trim()

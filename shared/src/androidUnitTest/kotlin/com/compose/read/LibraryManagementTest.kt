@@ -6,6 +6,11 @@ import com.compose.read.db.ReaderDatabase
 import com.compose.read.model.*
 import com.compose.read.source.LegadoSourceClient
 import com.compose.read.ui.ReaderViewModel
+import com.compose.read.ui.LibraryToolsViewModel
+import com.compose.read.ui.SourceBrowserViewModel
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.coroutines.test.runCurrent
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import kotlinx.coroutines.Dispatchers
@@ -17,11 +22,44 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.test.*
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class LibraryManagementTest {
     private fun repository(): Pair<OfflineFirstBookRepository, ReaderDatabase> {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         ReaderDatabase.Schema.create(driver)
         return OfflineFirstBookRepository(driver, LegadoSourceClient(HttpClient(MockEngine { error("No network expected") })), Dispatchers.Unconfined) to ReaderDatabase(driver)
+    }
+
+    @Test fun givenConflictingChapterIds_whenRestoring_thenRejectsAtomicallyAndPreservesLocalBook() = runTest {
+        val (repo, _) = repository()
+        val original = Book("existing", "原书", "", source = BookSource.LOCAL)
+        repo.addLocalBook(original, listOf(Chapter("same", original.id, 0, "首章", "原文")))
+        val incoming = Book("incoming", "新书", "", source = BookSource.LOCAL)
+        val backup = LibraryBackup(books = listOf(BackupBook(incoming,
+            listOf(Chapter("same", incoming.id, 0, "首章", "覆盖正文")))),
+            sources = listOf("""{"bookSourceUrl":"new-source","bookSourceName":"新书源"}"""),
+            settings = mapOf("reader.settings" to "new"))
+        assertFailsWith<IllegalArgumentException> { repo.restoreBackup(Json.encodeToString(backup)) }
+        assertEquals(listOf(original.id), repo.getBooks().map { it.id })
+        assertEquals("原文", repo.getChapter("same")!!.content)
+        assertTrue(repo.getBookSources().isEmpty())
+        assertNull(repo.readerValue("reader.settings"))
+        val duplicate = backup.copy(books = backup.books + BackupBook(original,
+            listOf(Chapter("same", original.id, 0, "首章", "第二个副本"))))
+        assertFailsWith<IllegalArgumentException> { repo.restoreBackup(Json.encodeToString(duplicate)) }
+    }
+
+    @Test fun givenDiscoveryAlreadyOpen_whenRestoringBackup_thenObservesRestoredSources() = runTest {
+        val (repo, _) = repository()
+        val browser = SourceBrowserViewModel(repo, backgroundScope)
+        val tools = LibraryToolsViewModel(repo, backgroundScope)
+        runCurrent()
+        assertTrue(browser.uiState.value.sources.isEmpty())
+        val backup = LibraryBackup(books = emptyList(),
+            sources = listOf("""{"bookSourceUrl":"restored","bookSourceName":"恢复的书源"}"""), settings = emptyMap())
+        tools.restore(Json.encodeToString(backup)).join()
+        runCurrent()
+        assertEquals("restored", browser.uiState.value.sources.single().bookSourceUrl)
     }
 
     @Test fun givenOpenCatalog_whenChapterIsCachedOrCleared_thenStatusFollowsStoredContent() = runTest {

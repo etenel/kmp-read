@@ -6,6 +6,14 @@ import kotlin.test.*
 
 class EpubBookParserTest {
     @Test
+    fun givenEncodedManifestHref_whenImporting_thenResolvesArchivePathWithoutDoubleDecoding() {
+        val bytes = "UEsDBBQAAAAIAOl0fl36YZq1OwAAAFIAAAAWAAAATUVUQS1JTkYvY29udGFpbmVyLnhtbLNJzs8rSczMSy2ysynKzy9Jy8xJLUYwFdJKc3J0CxJLMmyV/AOC9ZPy87P18gvSlPTtbPSR1OsjjAEAUEsDBBQAAAAIAOl0fl2taG4WigAAALcAAAAMAAAAT1BTL2Jvb2sub3BmRc5BCsIwEIXhq5RIVkVTg0IXSQTBgwzt1Aw2aUgGqbe3rYrr98P3TILuAXd0JkCkAQs7Q4yhot6KKaKofMbBis5DYsxSN/J2ktdWtk0t9Vk3h9lzGC9PzIWmaI+7wpBZVAF7gj2/EloBKY3UAS+B2vJ6DqNQzqg/WhJF/NgLuPAbuz5Yu++qfm/fUEsDBBQAAAgIAOl0fl06sVCpXwAAAGMAAAAZAAAAT1BTL2NoYXB0ZXIg5LiAKyUyMC54aHRtbLPJKMnNsbNJyk+ptLPJMLR7uWza89ULbPSBTJsCuyf75z6fOvP5yl3PFux53ND4ZMfaZ9PagYynXQue9m9/2t/1dO30l3MXPZ+572lHG1DkcUOTjX6BnY0+xDx9sOEAUEsBAhQDFAAAAAgA6XR+XfphmrU7AAAAUgAAABYAAAAAAAAAAAAAAIABAAAAAE1FVEEtSU5GL2NvbnRhaW5lci54bWxQSwECFAMUAAAACADpdH5drWhuFooAAAC3AAAADAAAAAAAAAAAAAAAgAFvAAAAT1BTL2Jvb2sub3BmUEsBAhQDFAAACAgA6XR+XTqxUKlfAAAAYwAAABkAAAAAAAAAAAAAAIABIwEAAE9QUy9jaGFwdGVyIOS4gCslMjAueGh0bWxQSwUGAAAAAAMAAwDFAAAAuQEAAAAA".decodeBase64Bytes()
+        val book = EpubBookParser.parse(bytes, "路径测试")
+        assertEquals("首章", book.chapters.single().title)
+        assertContains(book.chapters.single().content, "保留空格、中文、加号及字面百分号。")
+    }
+
+    @Test
     fun givenDeflatedEpub_whenImportingOnEitherPlatform_thenDecodesChineseSpineContent() {
         val book = EpubBookParser.parse(fixture.decodeBase64Bytes(), "备用书名")
         assertEquals("跨平台 EPUB", book.book.title)

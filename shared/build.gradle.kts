@@ -128,6 +128,7 @@ kotlin {
             implementation(libs.ktor.client.mock)
         }
         androidMain.dependencies {
+            implementation(libs.androidx.webkit)
             implementation(libs.rhino)
             implementation(libs.ktor.client.okhttp)
             implementation(libs.sqldelight.android.driver)
