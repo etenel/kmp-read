@@ -4,17 +4,16 @@ import com.compose.read.data.BookRepository
 import com.compose.read.model.Book
 import com.compose.read.model.Chapter
 import com.compose.read.source.SourceBook
-import com.compose.read.source.isObsoleteSource
 import com.compose.read.source.matches
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 data class SourceMatch(val sourceName: String, val book: SourceBook)
 
@@ -42,27 +41,19 @@ class SourceSwitchViewModel(
         if (switch?.isActive == true) return
         search?.cancel()
         state.value = SourceSwitchState(isSearching = true)
-        search = scope.launch(com.compose.read.source.SourceRequestPriority.Background) {
+        search = scope.launch {
             try {
                 val all = repository.getBookSources()
-                val sources = all.filter { !it.isObsoleteSource && it.bookSourceUrl != book.sourceUrl && it.searchUrl.isNotBlank() }
+                currentCoroutineContext().ensureActive()
+                val sources = all.searchableSources().filter { it.bookSourceUrl != book.sourceUrl }
                 state.update { it.copy(currentSourceName = all.firstOrNull { it.bookSourceUrl == book.sourceUrl }?.bookSourceName
                     ?: book.sourceUrl.orEmpty(), total = sources.size) }
-                for (batch in sources.chunked(8)) coroutineScope {
-                    batch.forEach { source -> launch {
-                        val candidates = try {
-                            withTimeoutOrNull(6_000) { repository.searchBooks(source.bookSourceUrl, book.title) }.orEmpty()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            emptyList()
-                        }
-                        val match = candidates.firstOrNull { book.matches(it) }
-                        state.update {
-                            it.copy(checked = it.checked + 1,
-                                matches = if (match == null) it.matches else it.matches + SourceMatch(source.bookSourceName, match))
-                        }
-                    } }
+                repository.searchAcrossSources(sources, book.title, timeoutMillis = 6_000).collect { (source, candidates) ->
+                    val match = candidates?.firstOrNull { book.matches(it) }
+                    state.update {
+                        it.copy(checked = it.checked + 1,
+                            matches = if (match == null) it.matches else it.matches + SourceMatch(source.bookSourceName, match))
+                    }
                 }
                 state.update { it.copy(isSearching = false) }
             } catch (e: CancellationException) {
@@ -86,11 +77,13 @@ class SourceSwitchViewModel(
 
     fun select(match: SourceMatch, chapter: Chapter?, onSwitched: (Book) -> Unit) {
         if (switch?.isActive == true || match !in state.value.matches) return
-        search?.cancel()
-        state.update { it.copy(isSearching = false, switching = true, error = null) }
+        state.update { it.copy(switching = true, error = null) }
         switch = scope.launch {
             try {
-                onSwitched(repository.switchBookSource(book, chapter, match.book))
+                val replacement = repository.switchBookSource(book, chapter, match.book)
+                search?.cancel()
+                state.update { it.copy(isSearching = false) }
+                onSwitched(replacement)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

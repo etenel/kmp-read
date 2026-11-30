@@ -49,7 +49,7 @@ internal val readerHeading: FontFamily
     @Composable get() = LocalReaderArtwork.current?.song ?: FontFamily.Serif
 
 @Composable
-internal fun IllustratedBookCover(title: String, coverUrl: String?, modifier: Modifier) {
+internal fun IllustratedBookCover(title: String, coverUrl: String?, modifier: Modifier, compactTitle: Boolean = false) {
     val atlas = LocalReaderArtwork.current?.covers
     val variant = (title.hashCode() ushr 5) and 3
     val painter = remember(atlas, variant) {
@@ -64,9 +64,11 @@ internal fun IllustratedBookCover(title: String, coverUrl: String?, modifier: Mo
             Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .24f)))
-        Text(title, Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 10.dp),
+        Text(title, Modifier.align(Alignment.TopCenter)
+            .padding(horizontal = if (compactTitle) 4.dp else 8.dp, vertical = if (compactTitle) 6.dp else 10.dp),
             color = Color(0xfffff1dc), textAlign = TextAlign.Center, fontFamily = readerHeading,
-            fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            style = if (compactTitle) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium,
             maxLines = 3, overflow = TextOverflow.Ellipsis)
         if (!coverUrl.isNullOrBlank()) {
             AsyncImage(model = coverUrl, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)

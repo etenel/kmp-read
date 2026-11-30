@@ -42,6 +42,8 @@ import com.compose.read.android.ui.DiscoveryScreen
 import com.compose.read.android.ui.LaunchScreen
 import com.compose.read.ui.SourceBrowserViewModel
 import androidx.activity.compose.BackHandler
+import com.compose.read.android.ui.BookSearchScreen
+import com.compose.read.ui.BookSearchViewModel
 import com.compose.read.android.ui.BookshelfScreen
 import com.compose.read.android.ui.ReaderScreen
 import com.compose.read.ui.BookshelfViewModel
@@ -88,6 +90,8 @@ fun ReadApp(launching: Boolean = false) {
         OfflineFirstBookRepository(driver = createDatabaseDriver())
     }
     var showDiscovery by rememberSaveable { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+    val searchModel = remember(repository, scope) { BookSearchViewModel(repository, scope) }
     val discoveryState = rememberSaveableStateHolder()
     val libraryTools = remember { com.compose.read.ui.LibraryToolsViewModel(repository, scope) }
     var showLibraryTools by remember { mutableStateOf(false) }
@@ -134,15 +138,27 @@ fun ReadApp(launching: Boolean = false) {
         }
     }
 
-    BackHandler(enabled = currentBook != null || showDiscovery) {
-        if (currentBook != null) openId = null else showDiscovery = false
+    fun closeSearch() {
+        if (showSearch) {
+            showSearch = false
+            sourceViewModel.closeBookDetails()
+            searchModel.close()
+            discoveryState.removeState("search")
+        }
+    }
+    BackHandler(enabled = currentBook != null || showDiscovery || showSearch) {
+        if (currentBook != null) openId = null else if (showSearch) closeSearch() else showDiscovery = false
     }
     FoldAwareFrame(
-        onShelf = { openId = null; showTxtScan = false; showDiscovery = false },
-        onDiscovery = { openId = null; showTxtScan = false; showDiscovery = true },
+        onShelf = { closeSearch(); openId = null; showTxtScan = false; showDiscovery = false },
+        onDiscovery = { closeSearch(); openId = null; showTxtScan = false; showDiscovery = true },
     ) {
         if (showTxtScan) {
             TxtScanScreen(repository = repository, onBack = { showTxtScan = false })
+        } else if (currentBook == null && showSearch) {
+            discoveryState.SaveableStateProvider("search") {
+                BookSearchScreen(searchModel, sourceViewModel, ::closeSearch, ::open)
+            }
         } else if (currentBook == null && showDiscovery) {
             discoveryState.SaveableStateProvider("discovery") {
                 DiscoveryScreen(
@@ -153,7 +169,8 @@ fun ReadApp(launching: Boolean = false) {
             }
         } else if (currentBook == null) {
             BookshelfScreen(
-                    onLibraryTools = { showLibraryTools = true },
+                onSearch = { sourceViewModel.closeBookDetails(); showSearch = true },
+                onLibraryTools = { showLibraryTools = true },
                 viewModel = bookshelfViewModel,
                 onBookClick = ::open,
                 onDiscovery = { showDiscovery = true },

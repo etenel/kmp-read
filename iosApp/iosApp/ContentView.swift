@@ -20,6 +20,8 @@ final class AppModel: ObservableObject {
     @Published var selectedBook: Book?
     @Published private var reading: ReaderUiState?
     @Published var sourceState: SourceBrowserUiState?
+    @Published var showSearch = false
+    @Published var bookSearchState: BookSearchState?
     @Published var showDiscovery = false
     @Published var showLibraryTools = false
     @Published var libraryState: LibraryToolsState?
@@ -59,12 +61,13 @@ final class AppModel: ObservableObject {
             guard let self, state.book?.id == self.selectedBook?.id else { return }
             self.reading = state
         }
+        store.onBookSearchChanged = { [weak self] state in self?.bookSearchState = state }
         store.onSourceStateChanged = { [weak self] state in
             DispatchQueue.main.async { self?.sourceState = state }
         }
         store.onBookOpened = { [weak self] book in
             DispatchQueue.main.async {
-                if self?.showDiscovery == true { self?.openBook(book) }
+                if let self, self.showDiscovery || self.showSearch { self.openBook(book) }
             }
         }
         store.onLibraryStateChanged = { [weak self] state in DispatchQueue.main.async { self?.libraryState = state } }
@@ -207,13 +210,23 @@ struct BookshelfView: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 18) {
+                HStack(spacing: 0) {
                     Text("书架").font(ReaderArtwork.heading(.largeTitle, size: 34).weight(.bold)).accessibilityAddTraits(.isHeader)
                     Spacer()
                     if editing {
                         Button("完成") { editing = false }
                     } else {
-                        Button("发现") { model.showDiscovery = true }
+                        Button {
+                            model.store.closeBookDetails()
+                            model.showSearch = true
+                        } label: {
+                            Image(systemName: "magnifyingglass").font(.footnote.weight(.semibold))
+                                .padding(.trailing, 6)
+                                .frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle())
+                        }.accessibilityLabel("搜索")
+                        Button { model.showDiscovery = true } label: {
+                            Text("发现").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
                         Menu {
                             Button("下载、缓存与备份") { model.showLibraryTools = true }
                             Button("添加本地书") { model.showFileImporter = true }
@@ -221,7 +234,10 @@ struct BookshelfView: View {
                             Button("主题与外观") { showTheme = true }
                             Button("删除书籍", role: .destructive) { editing = true }.disabled(model.books.isEmpty)
                             Button("刷新目录") { model.refresh() }.disabled(model.isLoading)
-                        } label: { Text("管理").frame(minHeight: 44) }
+                        } label: {
+                            Text("管理").padding(.leading, 3)
+                                .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                        }
                     }
                 }
                 .font(.subheadline.weight(.medium)).foregroundStyle(paper.ink).padding(.horizontal, 20).padding(.vertical, 6)
@@ -269,6 +285,8 @@ struct BookshelfView: View {
             .foregroundStyle(paper.ink)
             .background(paper.canvas.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $model.showSearch) { BookSearchView(model: model) }
+            .onChange(of: model.showSearch) { open in if !open { model.store.closeBookSearch() } }
             .navigationDestination(isPresented: $model.showDiscovery) { DiscoveryView(model: model) }
             .navigationDestination(isPresented: $model.showTxtScan) {
                 TxtScanView(model: model).toolbar(.visible, for: .navigationBar)
@@ -957,6 +975,109 @@ struct ContentView_Previews: PreviewProvider {
     }
 }
 
+
+private struct BookSearchView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.colorScheme) private var scheme
+    @State private var query = ""
+    @State private var showDetails = false
+    @FocusState private var editing: Bool
+
+    private var canSubmit: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private func submit() {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return }
+        editing = false
+        model.store.searchImportedBooks(query: term)
+    }
+
+    private var paper: PaperStyle { PaperStyle(dark: scheme == .dark) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                TextField("书名或作者", text: $query, prompt: Text("书名或作者").foregroundColor(paper.muted))
+                    .textFieldStyle(.plain).focused($editing).padding(.trailing, 8)
+                    .submitLabel(.search).onSubmit(submit)
+                Rectangle().fill(paper.rule).frame(width: 1, height: 16).accessibilityHidden(true)
+                Button(action: submit) {
+                    Image(systemName: "magnifyingglass").font(.body.weight(.medium))
+                        .foregroundStyle(canSubmit ? Color.accentColor : paper.muted.opacity(0.55))
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("搜索").disabled(!canSubmit)
+            }
+            .padding(.leading, 16).padding(.trailing, 2).padding(.vertical, 4)
+            .background(paper.panel, in: RoundedRectangle(cornerRadius: 18))
+            .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(editing ? Color.accentColor : paper.rule, lineWidth: editing ? 2 : 1).allowsHitTesting(false) }
+            .padding(.vertical, 8)
+
+            if let state = model.bookSearchState, state.searching || !state.groups.isEmpty {
+                if let status = state.status {
+                    Text(status).font(.footnote).foregroundStyle(paper.muted).padding(.vertical, 6)
+                }
+                if state.searching {
+                    if state.total > 0 {
+                        ProgressView(value: Double(state.checked), total: Double(state.total)).progressViewStyle(.linear)
+                    } else { ProgressView().frame(maxWidth: .infinity, alignment: .leading) }
+                }
+                results(state)
+            } else {
+                VStack(spacing: 12) {
+                    if let plant = ReaderArtwork.plants.first {
+                        Image(uiImage: plant).resizable().scaledToFit().frame(width: 88, height: 88).accessibilityHidden(true)
+                    }
+                    Text(model.bookSearchState?.status ?? "从已导入的书源中查找书籍")
+                        .font(.subheadline).foregroundStyle(paper.muted).multilineTextAlignment(.center)
+                }
+                .padding(.bottom, 32).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding(.horizontal, 20).frame(maxWidth: 680)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .foregroundStyle(paper.ink)
+        .background(paper.canvas.ignoresSafeArea())
+        .navigationTitle("搜索书籍")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbarBackground(paper.canvas, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .navigationDestination(isPresented: $showDetails) { DiscoveryBookDetailsView(model: model) }
+        .onChange(of: showDetails) { open in if !open { model.store.closeBookDetails() } }
+    }
+
+    private func results(_ state: BookSearchState) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(state.groups, id: \.sourceUrl) { group in
+                    HStack(spacing: 10) {
+                        Text(group.sourceName).font(.subheadline.weight(.semibold))
+                            .foregroundStyle(paper.warmInk).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Text("\(group.books.count) 本").font(.caption).foregroundStyle(paper.muted)
+                    }.padding(.top, 20).padding(.bottom, 4)
+                    ForEach(group.books, id: \.bookUrl) { book in
+                        Button {
+                            model.store.openBookDetails(book: book)
+                            showDetails = true
+                        } label: {
+                            HStack(spacing: 14) {
+                                ShelfCover(title: book.name, url: book.coverUrl).frame(width: 62, height: 84)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(book.name).font(ReaderArtwork.heading(.headline, size: 18).weight(.bold)).lineLimit(2)
+                                    let byline = ([book.author] + book.tags).filter { !$0.isEmpty }.joined(separator: " · ")
+                                    if !byline.isEmpty { Text(byline).font(.footnote).foregroundStyle(paper.warmInk).lineLimit(1) }
+                                    if !book.intro.isEmpty { Text(book.intro).font(.subheadline).foregroundStyle(paper.muted).lineLimit(2) }
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                            }.padding(.vertical, 12).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityHint("查看书籍详情")
+                        Divider().overlay(paper.rule)
+                    }
+                }
+            }.padding(.bottom, 24)
+        }.id(state.query)
+    }
+}
 
 private struct DiscoveryView: View {
     @ObservedObject var model: AppModel

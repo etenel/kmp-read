@@ -264,7 +264,7 @@ fun DiscoveryScreen(viewModel: SourceBrowserViewModel, onBack: () -> Unit, onOpe
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DiscoveryTopBar(title: String, onBack: () -> Unit) {
+internal fun DiscoveryTopBar(title: String, onBack: () -> Unit) {
     CenterAlignedTopAppBar(
         title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis,
             fontFamily = readerHeading, fontWeight = FontWeight.Bold) },
@@ -278,7 +278,7 @@ private fun DiscoveryTopBar(title: String, onBack: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DiscoveryDetailsPage(
+internal fun DiscoveryDetailsPage(
     book: SourceBook, sourceName: String?, state: SourceBrowserUiState,
     viewModel: SourceBrowserViewModel, onOpenBook: (Book) -> Unit,
 ) {

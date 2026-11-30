@@ -8,6 +8,8 @@ import com.compose.read.model.Chapter
 import com.compose.read.source.ExploreCategory
 import com.compose.read.source.SourceBook
 import com.compose.read.source.SourceEditorDraft
+import com.compose.read.ui.BookSearchState
+import com.compose.read.ui.BookSearchViewModel
 import com.compose.read.ui.ReaderUiState
 import com.compose.read.ui.ReaderViewModel
 import com.compose.read.ui.SourceBrowserUiState
@@ -36,6 +38,8 @@ class IosBookStore(private val repository: BookRepository) {
     private var switchObserver: Job? = null
     private val libraryTools = com.compose.read.ui.LibraryToolsViewModel(repository, scope)
     var onLibraryStateChanged: ((com.compose.read.ui.LibraryToolsState) -> Unit)? = null
+    private val bookSearch = BookSearchViewModel(repository, scope)
+    var onBookSearchChanged: ((BookSearchState) -> Unit)? = null
     private val sourceBrowser = SourceBrowserViewModel(repository, scope)
     var onBooksChanged: ((List<Book>) -> Unit)? = null
     var onBooksError: ((String) -> Unit)? = null
@@ -50,6 +54,7 @@ class IosBookStore(private val repository: BookRepository) {
         started = true
         scope.launch { libraryTools.uiState.collect { onLibraryStateChanged?.invoke(it) } }
         scope.launch { repository.observeBooks().collect { onBooksChanged?.invoke(it) } }
+        scope.launch { bookSearch.uiState.collect { onBookSearchChanged?.invoke(it) } }
         scope.launch { sourceBrowser.uiState.collect { onSourceStateChanged?.invoke(it) } }
         refreshBooks()
     }
@@ -155,6 +160,12 @@ class IosBookStore(private val repository: BookRepository) {
                 completion(false, e.message ?: "导入失败")
             }
         }
+    }
+
+    fun searchImportedBooks(query: String) { bookSearch.search(query) }
+    fun closeBookSearch() {
+        bookSearch.close()
+        sourceBrowser.closeBookDetails()
     }
 
     fun retryListing() { sourceBrowser.retryListing() }

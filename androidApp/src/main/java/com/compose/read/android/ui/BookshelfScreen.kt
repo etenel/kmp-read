@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.pullrefresh.PullRefreshIndicator
 import androidx.compose.material.pullrefresh.pullRefresh
@@ -40,6 +42,7 @@ fun BookshelfScreen(
     onBookClick: (Book) -> Unit,
     onAddLocalBook: () -> Unit,
     onDiscovery: () -> Unit,
+    onSearch: () -> Unit,
     onScanLocalBooks: () -> Unit,
     onLibraryTools: () -> Unit = {},
 ) {
@@ -60,9 +63,13 @@ fun BookshelfScreen(
                     if (editing) {
                         TextButton(onClick = { editing = false }) { Text("完成") }
                     } else {
-                        TextButton(onClick = onDiscovery) { Text("发现", color = MaterialTheme.colorScheme.onSurface) }
+                        IconButton(onClick = onSearch) {
+                            Icon(Icons.Filled.Search, contentDescription = "搜索",
+                                modifier = Modifier.offset(x = 9.dp).size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+                        }
+                        ShelfAction("发现", onClick = onDiscovery)
                         Box {
-                            TextButton(onClick = { menu = true }) { Text("管理", color = MaterialTheme.colorScheme.onSurface) }
+                            ShelfAction("管理", Alignment.CenterStart) { menu = true }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                 DropdownMenuItem(text = { Text("添加本地书") }, onClick = { menu = false; onAddLocalBook() })
                                 DropdownMenuItem(text = { Text("扫描文件夹") }, onClick = { menu = false; onScanLocalBooks() })
@@ -173,6 +180,16 @@ fun BookshelfScreen(
             },
             dismissButton = { TextButton(onClick = { pendingDeleteId = null }) { Text("取消") } },
         )
+    }
+}
+
+@Composable
+private fun ShelfAction(label: String, alignment: Alignment = Alignment.Center, onClick: () -> Unit) {
+    Box(Modifier.clip(RoundedCornerShape(12.dp))
+        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+        .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 4.dp),
+        contentAlignment = alignment) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
