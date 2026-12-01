@@ -244,6 +244,9 @@ function report() {
         if (page >= count - 2) prepareBoundary(1);
     }
 }
+function pageCount(article) {
+    return Math.max(1, Math.ceil(article.scrollWidth / stage.clientWidth));
+}
 function shift(article,index) { article.style.transform = 'translateX(' + (-index * stage.clientWidth) + 'px)'; }
 function cleanTurn() {
     cancelAnimationFrame(animation); animation = 0; dragging = null;
@@ -373,8 +376,7 @@ function layout() {
     } else {
         const wanted = anchor < 0 ? length - 1 : clamp(anchor,0,Math.max(0,length-1));
         sheet.scrollTop = 0;
-        const gap = parseFloat(getComputedStyle(flow).columnGap) || (stage.clientWidth-flow.clientWidth);
-        count = Math.max(1, Math.ceil((flow.scrollWidth + gap - 1) / stage.clientWidth));
+        count = pageCount(flow);
         page = clamp(Math.floor((charPosition(wanted).x + 1)/stage.clientWidth),0,count - 1);
         shift(flow,page);
         anchor = wanted;
@@ -660,8 +662,7 @@ function begin(dir, skipToChapter = false) {
         target = 0;
         if (dir < 0 && !skipToChapter) {
             other.style.display = 'block';
-            const gap = parseFloat(getComputedStyle(spare).columnGap) || (stage.clientWidth-spare.clientWidth);
-            target = Math.max(0, Math.ceil((spare.scrollWidth + gap - 1) / stage.clientWidth) - 1);
+            target = pageCount(spare) - 1;
             other.style.display = 'none';
         }
         turningChapter = {...data, anchor: dir < 0 && !skipToChapter ? -1 : 0};

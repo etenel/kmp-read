@@ -38,12 +38,13 @@ html[data-starting] #stage, html[data-starting] #reader-footer { visibility: hid
 #stage { flex: 1; min-height: 0; position: relative; overflow: hidden; isolation: isolate; touch-action: pan-y pinch-zoom; }
 .sheet { position: absolute; inset: 0; overflow: hidden; background: var(--paper); }
 #other,#fold { display: none; pointer-events: none; }
-.flow { position: absolute; inset: var(--pad-y) var(--pad-x) 1px; column-count: 1; column-fill: auto; column-gap: calc(2 * var(--pad-x)); }
+.flow { position: absolute; inset: var(--pad-y) 0 1px; column-count: 1; column-fill: auto; column-gap: 0; }
 .manuscript { font-family: var(--font); font-size: var(--size); font-weight: var(--weight); line-height: var(--leading); white-space: pre-wrap; overflow-wrap: anywhere; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
-.manuscript p { margin: 0; padding-bottom: var(--spacing); orphans: 1; widows: 1; }
+.manuscript > * { margin-inline: var(--pad-x); }
+.manuscript p { margin-block: 0; padding-bottom: var(--spacing); text-align: justify; orphans: 1; widows: 1; }
 .manuscript p.indent { text-indent: 2em; }
 .manuscript h1 {
-    margin: 0 0 .6em;
+    margin-block: 0 .6em;
     padding-bottom: .4em;
     border-bottom: 1px solid var(--rule);
     break-inside: avoid-column;
@@ -54,10 +55,10 @@ html[data-starting] #stage, html[data-starting] #reader-footer { visibility: hid
 }
 .chapter-number { display: block; margin-bottom: .3em; font-size: .52em; color: var(--chapter-ink); }
 #continuous { display: none; }
-.scrolling #sheet { overflow-y: auto; overflow-anchor: none; overscroll-behavior-y: contain; }
+.scrolling #sheet { overflow-y: auto; scrollbar-gutter: stable both-edges; overflow-anchor: none; overscroll-behavior-y: contain; }
 .scrolling .flow { display: none; }
 .scrolling #continuous { display: block; }
-#continuous article { padding: var(--pad-y) var(--pad-x) 2px; }
+#continuous article { padding: var(--pad-y) 0 2px; }
 #continuous article + article { border-top: 1px solid var(--rule); }
 #continuous article:last-of-type { min-height: var(--viewport-height); }
 #continuous button { display: block; width: 100%; border-block: 1px solid var(--chrome-rule); }
