@@ -17,7 +17,12 @@ const choices = {
     family: {sans:'黑体', serif:'衬线', mono:'等宽'},
     script: {original:'原文', cn:'简体中文', tw:'繁體中文'},
     appearance: {auto:'跟随应用', light:'浅色', dark:'深色'},
-    paper: {cream:'米白', white:'白纸', green:'豆绿', gray:'灰蓝', custom:'自定义'},
+};
+const papers = {
+    oat:   {name:'麦纸', background:'#e7dfcf', ink:'#34312d'},
+    peach: {name:'浅杏', background:'#ecd5c4', ink:'#3c302a'},
+    mist:  {name:'雾灰', background:'#d9dad5', ink:'#303532'},
+    night: {name:'夜墨', background:'#292a2c', ink:'#ded5c5'},
 };
 const swatches = [
     ['墨黑','#242422'], ['深灰','#454c54'], ['石灰','#7c8794'], ['月白','#d9d7cf'], ['旧米白','#faf6ec'], ['纯白','#ffffff'],
@@ -26,16 +31,18 @@ const swatches = [
     ['夜灰','#202322'], ['深蓝','#252e3e'], ['藤紫','#775f94'], ['丁香','#dcd1ee'], ['茶褐','#88674c'], ['沙金','#d2b981'],
 ];
 const quickColors = {
-    ink: [['纸墨','#25322c'], ['暖褐','#806b58'], ['灰褐','#a79d8d'], ['暖米白','#f2e8d5']],
-    background: [['暖纸白','#f8f4e9'], ['浅茶','#ecdecd'], ['雾绿','#dce1ce'], ['夜绿','#202b24']],
+    ink: [['纸墨',papers.oat.ink], ['暖褐','#806b58'], ['灰褐','#a79d8d'], ['暖米白',papers.night.ink]],
     toolbar: [['燕麦','#e9dfd2'], ['雾蓝','#cbd9e3'], ['灰紫','#d9d1df'], ['夜岩','#303744']],
 };
 const colorSliders = ['color-hue','color-saturation','color-lightness'].map(byId);
+function paperColors(id) {
+    const {background, ink} = papers[id];
+    return {paper:id, background, ink};
+}
 const defaults = {mode:'slide', family:'serif', size:18, leading:1.8, spacing:16, bold:false, script:'original', appearance:'auto',
-    light:{paper:'cream', ink:'#25322c', background:'#f8f4e9', toolbar:'#e9dfd2'},
-    dark:{paper:'custom', ink:'#f2e8d5', background:'#202b24', toolbar:'#303744'}};
+    light:{...paperColors('oat'), toolbar:'#e9dfd2'},
+    dark:{...paperColors('night'), toolbar:'#303744'}};
 const fonts = {sans:'system-ui, sans-serif', serif:'var(--heading-font)', mono:'ui-monospace, monospace'};
-const papers = {cream:['#25322c','#f8f4e9'], white:['#252525','#ffffff'], green:['#263a30','#deebd9'], gray:['#26313c','#e3e8ec']};
 const chapterNumber = /^(第\s*[〇零一二三四五六七八九十百千万两兩0-9]+\s*[章节回卷][\s：:、·—.－-]*)(?=\S)/;
 let config = {...defaults}, chapter, darkApp = false, scale = 1;
 let anchor = 0, page = 0, count = 1, length = 0, entries = [], boundaries = new Map();
@@ -60,12 +67,15 @@ function emit(type, data = {}) {
 }
 function settings(value) {
     const parsed = value || {};
-    return {...defaults,...parsed,light:{...defaults.light,...parsed.light},dark:{...defaults.dark,...parsed.dark}};
+    const light = {...defaults.light,...parsed.light}, dark = {...defaults.dark,...parsed.dark};
+    delete light.image;
+    delete dark.image;
+    return {...defaults,...parsed,light,dark};
 }
 function modalOpen() { return dialog.open || detail.open; }
 function colors() { return config[dark() ? 'dark' : 'light']; }
 function drawPalette() {
-    const {background, ink, toolbar} = colors();
+    const {background, ink, toolbar, paper} = colors();
     const channels = [1, 3, 5].map(start => parseInt(toolbar.slice(start, start + 2), 16) / 255)
         .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
     const luminance = channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
@@ -73,11 +83,15 @@ function drawPalette() {
     document.documentElement.style.setProperty('--chrome-ink', luminance > .179 ? '#000' : '#fff');
     document.documentElement.style.setProperty('--paper', background);
     document.documentElement.style.setProperty('--ink', ink);
-    for (const [key,value] of Object.entries({ink,background,toolbar})) {
+    const preset = papers[paper];
+    const matches = preset?.background === background.toLowerCase() && preset.ink === ink.toLowerCase();
+    markSelected(byId('quick-background'), 'paper', matches ? paper : 'custom');
+    byId('background').title = background.toUpperCase();
+    for (const [key,value] of Object.entries({ink,toolbar})) {
         byId(key).title = value.toUpperCase();
         markSelected(byId('quick-' + key), 'color', value.toLowerCase());
     }
-    if (activeSetting in quickColors) {
+    if (activeSetting === 'background' || activeSetting in quickColors) {
         const current = colors()[activeSetting].toLowerCase();
         byId('selected-color').textContent = current.toUpperCase();
         markSelected(byId('swatches'), 'color', current);
@@ -102,9 +116,8 @@ function drawStyle() {
     }
 }
 function setFields() {
-    const values = {...config,...colors()};
     for (const [name, options] of Object.entries(choices)) {
-        if (name !== 'mode') byId(name).textContent = options[values[name]] || '';
+        if (name !== 'mode') byId(name).textContent = options[config[name]] || '';
     }
     byId('bold').checked = config.bold;
     for (const name of ['leading','spacing']) byId(name).value = config[name];
@@ -455,10 +468,7 @@ function saveSettings() {
 }
 function updateSetting(id, value) {
     const wasScrolling = scrolling(), previousScript = config.script;
-    if (id === 'paper') {
-        colors().paper = value;
-        if (papers[value]) [colors().ink,colors().background] = papers[value];
-    } else if (['size','leading','spacing'].includes(id)) config[id] = Number(value);
+    if (['size','leading','spacing'].includes(id)) config[id] = Number(value);
     else config[id] = value;
     refreshText(wasScrolling, previousScript);
     drawStyle(); setFields(); scheduleLayout();
@@ -484,10 +494,7 @@ function hslToHex(hue, saturation, lightness) {
 function setColor(key, value) {
     colors()[key] = value;
     if (key === 'toolbar') emit('toolbarPreview', {color:value});
-    else {
-        colors().paper = 'custom';
-        byId('paper').textContent = choices.paper.custom;
-    }
+    else colors().paper = 'custom';
     drawPalette();
 }
 function colorButton(name, color, select) {
@@ -532,7 +539,18 @@ wheel.onpointerdown = event => {
 };
 wheel.onpointermove = event => { if (wheel.hasPointerCapture(event.pointerId)) pickWheel(event); };
 wheel.onlostpointercapture = saveSettings;
-for (const [name, color] of [...quickColors.ink, ...quickColors.background, ...swatches]) {
+for (const [id, {name, background, ink}] of Object.entries(papers)) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.dataset.paper = id; button.textContent = name;
+    button.style.backgroundColor = background; button.style.color = ink;
+    button.onclick = () => {
+        Object.assign(colors(), paperColors(id));
+        drawPalette(); saveSettings();
+    };
+    byId('quick-background').append(button);
+}
+const paperSwatches = Object.values(papers).map(({name, background}) => [name, background]);
+for (const [name, color] of [...quickColors.ink, ...paperSwatches, ...swatches]) {
     byId('swatches').append(colorButton(name, color, () => {
         setColor(activeSetting, color);
         syncColorSliders(color);
@@ -570,7 +588,7 @@ function openDetail(button) {
     const list = byId('choices'), palette = byId('palette'), options = choices[id];
     list.hidden = !options; palette.hidden = Boolean(options);
     if (options) {
-        const selected = id === 'paper' ? colors().paper : config[id];
+        const selected = config[id];
         list.replaceChildren(...Object.entries(options).map(([value, label]) => {
             const choice = document.createElement('button');
             choice.type = 'button'; choice.textContent = label;

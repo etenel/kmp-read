@@ -89,8 +89,8 @@ fun ReaderScreen(
         else -> darkMode
     }
     val palette = settingValues.optJSONObject(if (actualDark) "dark" else "light")
-    val paper = readerColor(palette?.optString("background"), if (actualDark) 0xff202b24 else 0xfff8f4e9)
-    val ink = readerColor(palette?.optString("ink"), if (actualDark) 0xfff2e8d5 else 0xff25322c)
+    val paper = readerColor(palette?.optString("background"), if (actualDark) 0xff292a2c else 0xffe7dfcf)
+    val ink = readerColor(palette?.optString("ink"), if (actualDark) 0xffded5c5 else 0xff34312d)
     var previewColor by remember(actualDark, settings) { mutableStateOf<String?>(null) }
     val controlsBackground = readerColor(previewColor ?: palette?.optString("toolbar"), if (actualDark) 0xff303744 else 0xffe9dfd2)
     val controlsInk = if (controlsBackground.luminance() > .179f) Color.Black else Color.White

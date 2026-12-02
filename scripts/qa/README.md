@@ -47,4 +47,6 @@ With the same server, run `ReaderNavigationCheck.js` to check the persistent pro
 
 Run `ReaderMarginsCheck.js` to compare the left and right edges of wrapped text deep into a chapter at a viewport width with fractional margins.
 
+Run `ReaderBackgroundCheck.js` on the same server to check preset contrast, custom colors and settings saved by versions that supported background images.
+
 Run `ReaderTouchCheck.js` in Chromium with the same server. It uses CDP `Input.dispatchTouchEvent` and is not a Firefox/WebKit test. It checks non-primary taps and swipes, cancellation, releases outside the reading area, long presses, and recovery on the next touch. Cancellation discards the pending turn and cleans up its animation; it does not commit a page or chapter change. `touchCancel` terminates the active contacts, so that branch deliberately does not send an additional `touchEnd`. Progress is compared exactly, and capture IDs come from DOM events rather than reader implementation variables.

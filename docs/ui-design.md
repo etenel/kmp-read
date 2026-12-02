@@ -34,3 +34,11 @@
 
 ![阅读详情页面](images/reading_detail.svg)
 
+### 正文纸色
+
+阅读设置提供麦纸、浅杏、雾灰和夜墨四组纸色与字色。首次使用时，浅色模式默认麦纸，深色模式默认夜墨。两个模式分别记住纸色和字色。
+
+麦纸和浅杏的色相参考了 Rello 与 Bigham 的 341 人屏幕阅读实验。该实验比较了不同底色下的阅读表现。这里的具体色值和饱和度是本项目的设计选择，长期舒适度仍有个体差异。[实验论文](https://www.cs.cmu.edu/~jbigham/pubs/pdfs/2017/colors.pdf)
+
+四组预设的正文与纸色对比度目标为至少 7∶1。[WCAG 2.2 增强对比度标准](https://www.w3.org/WAI/WCAG22/Understanding/contrast-enhanced.html)
+

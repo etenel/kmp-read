@@ -753,9 +753,9 @@ struct ReaderView: View {
     }
 
     var body: some View {
-        let paperRGB = colorValue("background", fallback: dark ? 0x202B24 : 0xF8F4E9)
+        let paperRGB = colorValue("background", fallback: dark ? 0x292A2C : 0xE7DFCF)
         let paper = rawShelfColor(paperRGB)
-        let ink = rawShelfColor(colorValue("ink", fallback: dark ? 0xF2E8D5 : 0x25322C))
+        let ink = rawShelfColor(colorValue("ink", fallback: dark ? 0xDED5C5 : 0x34312D))
         let toolbarRGB = toolbarPreview ?? colorValue("toolbar", fallback: dark ? 0x303744 : 0xE9DFD2)
         let showBars = controlsVisible || model.chapterLoading || !settingsLoaded || model.readerError != nil || chapter == nil
         let barSurface = showBars ? toolbarRGB : paperRGB

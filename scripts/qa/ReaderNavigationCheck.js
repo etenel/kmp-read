@@ -11,7 +11,8 @@ async page => {
                 if (event.type === 'position') window.positionForTest = event;
                 if (event.type === 'prepare') window.requestsForTest.push(event);
             }};
-            reader.setEnvironment({scale: 1, dark: mode === 'curl', settings: {mode}});
+            reader.setEnvironment({scale: 1, dark: mode === 'curl',
+                settings: {mode, light:{image:'river'}, dark:{image:'lotus'}}});
             reader.setChapter({id: 'one', title: '第一章', index: 0, total: 2, previous: false, next: true,
                 text: '一段较长的正文，用来验证本章中途跳转和阅读进度。\n'.repeat(150)});
         }, mode);
@@ -40,6 +41,8 @@ async page => {
         const bar = await page.locator('#reader-controls').evaluate(el => getComputedStyle(el).backgroundColor);
         const paper = await page.locator('#sheet').evaluate(el => getComputedStyle(el).backgroundColor);
         check(bar !== paper && bar.startsWith('rgb('), mode + ' toolbar color');
+        check(await page.locator('.sheet').evaluateAll(nodes =>
+            nodes.every(el => getComputedStyle(el).backgroundImage === 'none')), mode + ' plain paper with legacy settings');
         if (mode === 'slide') {
             await page.evaluate(() => reader.openSettings());
             await page.locator('#toolbar').click();
@@ -49,7 +52,7 @@ async page => {
             await page.mouse.move(wheel.x + wheel.width * .8, wheel.y + wheel.height * .35, {steps: 5});
             await page.mouse.up();
             const saved = await page.evaluate(() => JSON.parse(nativeState));
-            check(saved.light.toolbar !== '#e9dfd2' && saved.light.background === '#f8f4e9', 'save toolbar independently');
+            check(saved.light.toolbar !== '#e9dfd2' && saved.light.background === '#e7dfcf', 'save toolbar independently');
             check(saved.dark.toolbar === '#303744', 'preserve night toolbar');
             await page.locator('#detail-done').click();
             await page.locator('#done').click();
